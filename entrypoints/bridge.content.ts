@@ -94,6 +94,14 @@ export default defineContentScript({
           return video.poster;
         }
       }
+      // X / Instagram often render the video cover as a sibling <img> rather than video.poster
+      const container = video.closest('[data-testid="videoPlayer"], [data-testid="videoComponent"], article, figure') || video.parentElement;
+      if (container) {
+        const thumbImg = container.querySelector<HTMLImageElement>(
+          'img[src*="amplify_video_thumb"], img[src*="ext_tw_video_thumb"], img[src*="video_thumb"]'
+        );
+        if (thumbImg?.src) return thumbImg.src;
+      }
       if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return '';
       try {
         const maxW = 180;
@@ -250,15 +258,26 @@ export default defineContentScript({
       const locateBtn = createPillBtn(
         chrome.i18n.getMessage('reverseLocateBtn') || '↗ 定位',
         () => {
-          if (!hoveredVideo) return;
-          const meta = extractVideoMeta(hoveredVideo);
+          const targetVideo = hoveredVideo || findVideoAtBar();
+          if (!targetVideo) return;
+          const meta = extractVideoMeta(targetVideo);
           try {
-            chrome.runtime.sendMessage({
-              type: 'FOCUS_FROM_PAGE',
-              url: meta.url,
-              poster: meta.poster,
-              videoIndex: meta.domOrder ?? -1
-            });
+            chrome.runtime.sendMessage(
+              {
+                type: 'FOCUS_FROM_PAGE',
+                url: meta.url,
+                poster: meta.poster,
+                videoIndex: meta.domOrder ?? -1
+              },
+              (res) => {
+                void chrome.runtime.lastError;
+                const orig = locateBtn.textContent;
+                locateBtn.textContent = res?.ok ? '✓ 已定位' : '未匹配';
+                setTimeout(() => {
+                  locateBtn.textContent = orig;
+                }, 900);
+              }
+            );
           } catch {
             // ignore
           }
@@ -268,17 +287,29 @@ export default defineContentScript({
       const identifyBtn = createPillBtn(
         chrome.i18n.getMessage('pageIdentifyBtn') || '◎ 识别',
         () => {
-          if (!hoveredVideo) return;
-          const meta = extractVideoMeta(hoveredVideo);
-          if (!meta.url) return;
+          const targetVideo = hoveredVideo || findVideoAtBar();
+          if (!targetVideo) return;
+          const meta = extractVideoMeta(targetVideo);
+          if (!meta.url && !meta.poster) return;
           try {
-            chrome.runtime.sendMessage({
-              type: 'IDENTIFY_SINGLE_MEDIA',
-              ...meta,
-              isPlaying: !hoveredVideo.paused && !hoveredVideo.ended,
-              title: meta.title || document.title || '',
-              referer: location.href
-            });
+            chrome.runtime.sendMessage(
+              {
+                type: 'IDENTIFY_SINGLE_MEDIA',
+                ...meta,
+                url: meta.url || meta.poster,
+                isPlaying: !targetVideo.paused && !targetVideo.ended,
+                title: meta.title || document.title || '',
+                referer: location.href
+              },
+              () => {
+                void chrome.runtime.lastError;
+                const orig = identifyBtn.textContent;
+                identifyBtn.textContent = '✓ 已识别';
+                setTimeout(() => {
+                  identifyBtn.textContent = orig;
+                }, 900);
+              }
+            );
           } catch {
             // ignore
           }
@@ -324,12 +355,19 @@ export default defineContentScript({
       bar.style.left = `${Math.max(8, Math.min(window.innerWidth - barW - 8, rect.right - barW - 8))}px`;
     }
 
+    function findVideoAtBar(): HTMLVideoElement | null {
+      if (!hoverBar) return null;
+      const r = hoverBar.getBoundingClientRect();
+      return findVideoAtPoint(r.left + r.width / 2, r.top + r.height / 2);
+    }
+
     function scheduleHide() {
       if (hideTimer) clearTimeout(hideTimer);
       hideTimer = setTimeout(() => {
+        if (hoverBar && hoverBar.matches(':hover')) return;
         if (hoverBar) hoverBar.style.display = 'none';
         hoveredVideo = null;
-      }, 240);
+      }, 280);
     }
 
     function findVideoAtPoint(x: number, y: number): HTMLVideoElement | null {
