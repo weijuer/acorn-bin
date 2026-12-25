@@ -11,6 +11,7 @@ import {
   normalizeMediaUrl,
   sanitizeFilename
 } from '../utils/media';
+import { extractPosterMediaId } from '../utils/platforms';
 import type { MediaItem, MediaSettings } from '../utils/types';
 import type { ScannedMediaRaw } from './scanner';
 
@@ -568,8 +569,7 @@ export default defineBackground(() => {
         for (const raw of filteredRaw) {
           const posterStr = raw.poster || '';
           if (!posterStr) continue;
-          const thumbIdMatch = posterStr.match(/\/(?:amplify_video_thumb|ext_tw_video_thumb)\/(\d{6,})/);
-          const posterMediaId = thumbIdMatch ? thumbIdMatch[1] : '';
+          const posterMediaId = extractPosterMediaId(posterStr);
           if (!posterMediaId) continue;
           for (const t of mediaByTab[tabId]) {
             if (!t.url.includes(posterMediaId)) continue;
@@ -808,8 +808,7 @@ export default defineBackground(() => {
           }
           const normalized = normalizeMediaUrl(String(msg.url));
           const posterStr = String(msg.poster || '');
-          const thumbIdMatch = posterStr.match(/\/(?:amplify_video_thumb|ext_tw_video_thumb)\/(\d{6,})/);
-          const posterMediaId = thumbIdMatch ? thumbIdMatch[1] : '';
+          const posterMediaId = extractPosterMediaId(posterStr);
           const targets = list.filter(
             (x) =>
               x.url === normalized ||
@@ -882,8 +881,7 @@ export default defineBackground(() => {
           }
           const normalizedUrl = normalizeMediaUrl(String(msg.url));
           const posterStr = String(msg.poster || '');
-          const idMatch = posterStr.match(/\/(?:amplify_video_thumb|ext_tw_video_thumb)\/(\d{6,})/);
-          const posterMediaId = idMatch ? idMatch[1] : '';
+          const posterMediaId = extractPosterMediaId(posterStr);
           const isBlob = normalizedUrl.startsWith('blob:');
           const classified = classifyMedia(normalizedUrl, '', '', settings);
           const ext = classified.ext || 'mp4';
@@ -938,8 +936,7 @@ export default defineBackground(() => {
           const targetUrl = String(msg.url || '');
           const targetPoster = String(msg.poster || '');
           const videoIndex = typeof msg.videoIndex === 'number' ? msg.videoIndex : -1;
-          const idMatch = targetPoster.match(/\/(?:amplify_video_thumb|ext_tw_video_thumb)\/(\d{6,})/);
-          const posterMediaId = idMatch ? idMatch[1] : '';
+          const posterMediaId = extractPosterMediaId(targetPoster);
 
           // Prefer visible real streams (!isBlob) over blob entries that may be hidden by deduplication
           let matched =

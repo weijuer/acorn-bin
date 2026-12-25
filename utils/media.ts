@@ -1,3 +1,6 @@
+import { shouldIgnoreByPlatform } from './platforms/index.ts';
+import { decodeInstagramEfg, instagramAdapter } from './platforms/instagram.ts';
+import { YT_AUDIO_ITAGS } from './platforms/youtube.ts';
 import type { MediaCategory, MediaItem, MediaSettings } from './types';
 
 export const STREAM_EXTS = new Set(['m3u8', 'mpd']);
@@ -150,44 +153,12 @@ export function normalizeMediaUrl(rawUrl: string): string {
   return rawUrl;
 }
 
-const YT_AUDIO_ITAGS = new Set([
-  '139', '140', '141', '249', '250', '251', '256', '258', '327', '328', '338', '380', '599', '600'
-]);
-
-function decodeInstagramEfg(rawUrl: string): string {
-  try {
-    const u = new URL(rawUrl);
-    if (!/(fbcdn\.net|cdninstagram\.com|instagram\.com)/i.test(u.hostname)) return '';
-    const efg = u.searchParams.get('efg');
-    if (!efg) return '';
-    const b64 = efg.replace(/-/g, '+').replace(/_/g, '/');
-    const pad = (4 - (b64.length % 4)) % 4;
-    return atob(b64 + '='.repeat(pad));
-  } catch {
-    return '';
-  }
-}
-
 function isInstagramAudioUrl(rawUrl: string): boolean {
-  try {
-    const u = new URL(rawUrl);
-    if (!/(fbcdn\.net|cdninstagram\.com|instagram\.com)/i.test(u.hostname)) return false;
-    if (/(?:dash_audio|dash_ln_heaac|heaac|mp4a|xpv_audio|_audio\.)/i.test(u.pathname)) return true;
-    const decoded = decodeInstagramEfg(rawUrl);
-    if (decoded && /(?:dash_audio|dash_ln_heaac|heaac|mp4a|audio_only|vencode_tag[^"]*(?:audio|aac|heaac))/i.test(decoded)) {
-      return true;
-    }
-  } catch {
-    // ignore invalid URL
-  }
-  return false;
+  return Boolean(instagramAdapter.isAudioUrl?.(rawUrl));
 }
 
 export function extractInstagramAssetId(rawUrl: string): string {
-  const decoded = decodeInstagramEfg(rawUrl);
-  if (!decoded) return '';
-  const m = decoded.match(/"xpv_asset_id"\s*:\s*(\d+)/);
-  return m ? m[1] : '';
+  return instagramAdapter.extractAssetId?.(rawUrl) || '';
 }
 
 export function extractCodecHint(item: Pick<MediaItem, 'url' | 'mime'>): 'H264' | 'HEVC' | 'VP9' | 'AV1' | '' {
@@ -449,13 +420,8 @@ export function classifyMedia(
   const ext = cdExt || getUrlExtension(rawUrl);
   const customExts = new Set((settings.customExtensions || []).map((e) => e.toLowerCase().replace(/^\./, '')));
 
-  // Skip animated GIFs (including X/Twitter silent looping tweet_video MP4 GIFs)
-  if (
-    ext === 'gif' ||
-    ct === 'image/gif' ||
-    ct === 'video/gif' ||
-    /\/tweet_video\//i.test(rawUrl)
-  ) {
+  // Skip animated GIFs (including platform-specific silent looping GIF MP4s)
+  if (ext === 'gif' || ct === 'image/gif' || ct === 'video/gif' || shouldIgnoreByPlatform(rawUrl)) {
     return { isMedia: false };
   }
 
@@ -572,22 +538,7 @@ export function extractResolutionFromUrl(url: string): string {
   if (!url) return '';
   const m = url.match(/(?:\/|_|-)(\d{3,4}x\d{3,4}|\d{3,4}p)(?:\/|_|-|\.)/i);
   if (m) return m[1];
-  const efg = decodeInstagramEfg(url);
-  if (efg) {
-    const wh = efg.match(/"width"\s*:\s*(\d{3,4})[\s\S]{0,80}?"height"\s*:\s*(\d{3,4})/);
-    if (wh) return `${wh[1]}x${wh[2]}`;
-    const hw = efg.match(/"height"\s*:\s*(\d{3,4})[\s\S]{0,80}?"width"\s*:\s*(\d{3,4})/);
-    if (hw) return `${hw[2]}x${hw[1]}`;
-    const tagMatch = efg.match(/"vencode_tag"\s*:\s*"([^"]+)"/);
-    if (tagMatch) {
-      const tag = tagMatch[1];
-      const p = tag.match(/(?:^|[_.-])(2160|1440|1080|720|540|480|360|270|240)p?(?:[_.-]|$)/i);
-      if (p) return `${p[1]}p`;
-    }
-    const qualMatch = efg.match(/(?:^|[_."-])(2160|1440|1080|720|540|480|360|270|240)p(?:[_."'-]|$)/i);
-    if (qualMatch) return `${qualMatch[1]}p`;
-  }
-  return '';
+  return instagramAdapter.extractResolution?.(url) || '';
 }
 
 export function formatResolutionLabel(resStr: string): string {

@@ -1,3 +1,5 @@
+import { getPlatformPosterSelectors } from '../utils/platforms';
+
 export default defineContentScript({
   matches: ['<all_urls>'],
   runAt: 'document_start',
@@ -95,12 +97,19 @@ export default defineContentScript({
         }
       }
       // X / Instagram often render the video cover as a sibling <img> rather than video.poster
-      const container = video.closest('[data-testid="videoPlayer"], [data-testid="videoComponent"], article, figure') || video.parentElement;
+      const container =
+        video.closest('[data-testid="videoPlayer"], [data-testid="videoComponent"], [role="presentation"], article, figure') ||
+        video.parentElement;
       if (container) {
-        const thumbImg = container.querySelector<HTMLImageElement>(
-          'img[src*="amplify_video_thumb"], img[src*="ext_tw_video_thumb"], img[src*="video_thumb"]'
-        );
-        if (thumbImg?.src) return thumbImg.src;
+        const selectors = getPlatformPosterSelectors(location.href);
+        if (selectors.length > 0) {
+          const imgs = container.querySelectorAll<HTMLImageElement>(selectors.join(', '));
+          for (const img of imgs) {
+            if (!img.src) continue;
+            const r = img.getBoundingClientRect();
+            if (r.width >= 80 && r.height >= 80) return img.src;
+          }
+        }
       }
       if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return '';
       try {
