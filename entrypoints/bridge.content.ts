@@ -332,36 +332,45 @@ export default defineContentScript({
       }, 240);
     }
 
+    function findVideoAtPoint(x: number, y: number): HTMLVideoElement | null {
+      const videos = document.querySelectorAll('video');
+      let best: HTMLVideoElement | null = null;
+      let bestArea = Number.POSITIVE_INFINITY;
+      for (const v of videos) {
+        const rect = v.getBoundingClientRect();
+        if (rect.width < 120 || rect.height < 80) continue;
+        if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
+        const area = rect.width * rect.height;
+        if (area < bestArea) {
+          bestArea = area;
+          best = v;
+        }
+      }
+      return best;
+    }
+
+    let lastHitCheck = 0;
     document.addEventListener(
-      'mouseover',
+      'mousemove',
       (e) => {
         const target = e.target;
         if (hoverBar && target instanceof Node && hoverBar.contains(target)) {
           if (hideTimer) clearTimeout(hideTimer);
           return;
         }
-        const video =
-          target instanceof HTMLVideoElement
-            ? target
-            : target instanceof Element
-              ? target.closest('video')
-              : null;
-        if (!video) return;
-        if (hideTimer) clearTimeout(hideTimer);
-        hoveredVideo = video;
-        positionHoverBar(video);
-      },
-      true
-    );
-
-    document.addEventListener(
-      'mouseout',
-      (e) => {
-        if (e.target === hoveredVideo) {
+        const now = Date.now();
+        if (now - lastHitCheck < 90) return;
+        lastHitCheck = now;
+        const hit = findVideoAtPoint(e.clientX, e.clientY);
+        if (hit) {
+          if (hideTimer) clearTimeout(hideTimer);
+          hoveredVideo = hit;
+          positionHoverBar(hit);
+        } else if (hoveredVideo) {
           scheduleHide();
         }
       },
-      true
+      { passive: true, capture: true }
     );
 
     window.addEventListener(

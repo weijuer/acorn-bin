@@ -171,9 +171,9 @@ function isInstagramAudioUrl(rawUrl: string): boolean {
   try {
     const u = new URL(rawUrl);
     if (!/(fbcdn\.net|cdninstagram\.com|instagram\.com)/i.test(u.hostname)) return false;
-    if (/(?:dash_audio|heaac|mp4a|xpv_audio|_audio\.)/i.test(u.pathname)) return true;
+    if (/(?:dash_audio|dash_ln_heaac|heaac|mp4a|xpv_audio|_audio\.)/i.test(u.pathname)) return true;
     const decoded = decodeInstagramEfg(rawUrl);
-    if (decoded && /(?:dash_audio|heaac|mp4a|audio_only|vencode_tag[^"]*audio)/i.test(decoded)) {
+    if (decoded && /(?:dash_audio|dash_ln_heaac|heaac|mp4a|audio_only|vencode_tag[^"]*(?:audio|aac|heaac))/i.test(decoded)) {
       return true;
     }
   } catch {
