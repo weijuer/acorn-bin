@@ -654,10 +654,181 @@ export async function transcodeAudioToTrack(audioArrayBuffer: ArrayBuffer): Prom
   };
 }
 
+function buildAvc1StsdEntry(width: number, height: number, avcCData: Uint8Array): Uint8Array {
+  const avcC = makeBox('avcC', avcCData);
+  const entry = new Uint8Array(8 + 78 + avcC.length);
+  const view = new DataView(entry.buffer);
+  view.setUint32(0, entry.length);
+  entry.set(strBytes('avc1'), 4);
+  view.setUint16(14, 1); // data_reference_index
+  view.setUint16(32, width);
+  view.setUint16(34, height);
+  view.setUint32(36, 0x00480000); // horizresolution 72 dpi
+  view.setUint32(40, 0x00480000); // vertresolution 72 dpi
+  view.setUint16(48, 1); // frame_count
+  view.setUint16(82, 0x0018); // depth 24
+  view.setInt16(84, -1); // pre_defined
+  entry.set(avcC, 86);
+  return entry;
+}
+
+export async function transcodeVideoTrackToH264(
+  videoTrack: Mp4Track,
+  onStatus?: (status: string) => void
+): Promise<Mp4Track> {
+  if (typeof VideoDecoder === 'undefined' || typeof VideoEncoder === 'undefined') {
+    throw new Error('当前浏览器不支持 WebCodecs 视频转码');
+  }
+  const codecTag = videoTrack.stsdEntry.length >= 8 ? readType(videoTrack.stsdEntry, 4) : '';
+  if (codecTag !== 'vp09' && codecTag !== 'av01') {
+    return videoTrack;
+  }
+
+  const width = videoTrack.width || 1280;
+  const height = videoTrack.height || 720;
+  const timescale = videoTrack.timescale || 90000;
+  const total = videoTrack.samples.length;
+  if (total === 0) return videoTrack;
+
+  const decoderCodecCandidates =
+    codecTag === 'vp09'
+      ? ['vp09.00.10.08', 'vp09.00.31.08', 'vp09.00.41.08']
+      : ['av01.0.05M.08', 'av01.0.08M.08', 'av01.0.04M.08'];
+  let decConfig: VideoDecoderConfig | null = null;
+  for (const c of decoderCodecCandidates) {
+    try {
+      const sup = await VideoDecoder.isConfigSupported({
+        codec: c,
+        codedWidth: width,
+        codedHeight: height
+      });
+      if (sup.supported && sup.config) {
+        decConfig = sup.config;
+        break;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  if (!decConfig) throw new Error(`不支持解码 ${codecTag}`);
+
+  const encCodecCandidates = ['avc1.4d002a', 'avc1.42e01f', 'avc1.4d001f'];
+  let encConfig: VideoEncoderConfig | null = null;
+  const targetBitrate = Math.max(800_000, Math.min(8_000_000, Math.round(width * height * 2.5)));
+  for (const c of encCodecCandidates) {
+    try {
+      const sup = await VideoEncoder.isConfigSupported({
+        codec: c,
+        width,
+        height,
+        bitrate: targetBitrate,
+        framerate: 30,
+        avc: { format: 'avc' }
+      });
+      if (sup.supported && sup.config) {
+        encConfig = sup.config;
+        break;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  if (!encConfig) throw new Error('浏览器不支持 H.264 编码');
+
+  const outSamples: Mp4Sample[] = [];
+  let avcCBytes: Uint8Array | null = null;
+  let encodeError: Error | null = null;
+  let decodedCount = 0;
+
+  const encoder = new VideoEncoder({
+    output: (chunk, meta) => {
+      if (!avcCBytes && meta?.decoderConfig?.description) {
+        const desc = meta.decoderConfig.description;
+        if (desc instanceof ArrayBuffer) {
+          avcCBytes = new Uint8Array(desc);
+        } else if (ArrayBuffer.isView(desc)) {
+          avcCBytes = new Uint8Array(desc.buffer, desc.byteOffset, desc.byteLength);
+        } else {
+          avcCBytes = new Uint8Array(desc);
+        }
+      }
+      const data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      const durUs = chunk.duration || 33333;
+      outSamples.push({
+        data,
+        duration: Math.max(1, Math.round((durUs * timescale) / 1_000_000)),
+        isSync: chunk.type === 'key',
+        ctsOffset: 0
+      });
+    },
+    error: (e) => {
+      encodeError = e instanceof Error ? e : new Error(String(e));
+    }
+  });
+  encoder.configure(encConfig);
+
+  const decoder = new VideoDecoder({
+    output: (frame) => {
+      try {
+        const isKey = decodedCount % 60 === 0;
+        encoder.encode(frame, { keyFrame: isKey });
+      } finally {
+        frame.close();
+      }
+      decodedCount++;
+      if (decodedCount % 15 === 0 || decodedCount === total) {
+        onStatus?.(`正在转码 H.264 (${decodedCount}/${total})...`);
+      }
+    },
+    error: (e) => {
+      encodeError = e instanceof Error ? e : new Error(String(e));
+    }
+  });
+  decoder.configure(decConfig);
+
+  let timestamp = 0;
+  for (const s of videoTrack.samples) {
+    if (encodeError) break;
+    const durUs = Math.max(1, Math.round((s.duration / timescale) * 1_000_000));
+    const tsUs = Math.round((timestamp / timescale) * 1_000_000);
+    decoder.decode(
+      new EncodedVideoChunk({
+        type: s.isSync ? 'key' : 'delta',
+        timestamp: tsUs,
+        duration: durUs,
+        data: s.data
+      })
+    );
+    timestamp += s.duration;
+  }
+
+  await decoder.flush();
+  await encoder.flush();
+  decoder.close();
+  encoder.close();
+
+  if (encodeError) throw encodeError;
+  if (!avcCBytes || outSamples.length === 0) {
+    throw new Error('H.264 转码结果为空');
+  }
+
+  return {
+    trackId: videoTrack.trackId,
+    kind: 'video',
+    timescale,
+    width,
+    height,
+    stsdEntry: buildAvc1StsdEntry(width, height, avcCBytes),
+    samples: outSamples
+  };
+}
+
 export async function muxVideoAndAudioBuffers(
   videoBuf: ArrayBuffer,
   audioBuf: ArrayBuffer,
-  onStatus?: (status: string) => void
+  onStatus?: (status: string) => void,
+  options?: { transcodeToH264?: boolean }
 ): Promise<Blob> {
   const vU8 = new Uint8Array(videoBuf);
   const aU8 = new Uint8Array(audioBuf);
@@ -668,9 +839,20 @@ export async function muxVideoAndAudioBuffers(
 
   onStatus?.('正在解析视频轨道...');
   const vTracks = parseIsoBmffTracks(vU8);
-  const videoTrack = vTracks.find((t) => t.kind === 'video');
+  let videoTrack = vTracks.find((t) => t.kind === 'video');
   if (!videoTrack) {
     throw new Error('视频文件中未找到有效视频轨道');
+  }
+
+  if (options?.transcodeToH264) {
+    const codecTag = videoTrack.stsdEntry.length >= 8 ? readType(videoTrack.stsdEntry, 4) : '';
+    if (codecTag === 'vp09' || codecTag === 'av01') {
+      try {
+        videoTrack = await transcodeVideoTrackToH264(videoTrack, onStatus);
+      } catch (err) {
+        console.warn('VP9/AV1 -> H.264 transcode failed, keeping original codec:', err);
+      }
+    }
   }
 
   let audioTrack: Mp4Track | undefined;

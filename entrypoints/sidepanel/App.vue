@@ -152,8 +152,9 @@ function saveBlobToDisk(blob: Blob, rawFilename: string, fallbackExt = 'mp4'): s
 
 function resolveDownloadFilename(item: MediaItem, extOverride = ''): string {
   const ext = extOverride || item.ext || 'mp4';
-  if (settings.value.filenameTemplate?.trim()) {
-    return applyFilenameTemplate(settings.value.filenameTemplate, {
+  if (settings.value.useFilenameTemplate !== false) {
+    const tpl = settings.value.filenameTemplate?.trim() || '{title}_{res}_{time}';
+    return applyFilenameTemplate(tpl, {
       title: item.tabTitle || '',
       res: item.resolution || extractResolutionFromUrl(item.url) || '',
       original: item.filename || `media.${ext}`,
@@ -599,7 +600,11 @@ async function fetchAndSave(item: MediaItem) {
   }
 }
 
-async function handleMuxPairDownload(videoItem: MediaItem, audioUrl: string) {
+async function handleMuxPairDownload(
+  videoItem: MediaItem,
+  audioUrl: string,
+  options?: { transcodeToH264?: boolean }
+) {
   showToast(t('mseMuxingToast'));
   try {
     await Promise.all([
@@ -621,7 +626,13 @@ async function handleMuxPairDownload(videoItem: MediaItem, audioUrl: string) {
       throw new Error(t('invalidMediaResponse', { ct: aCt.split(';')[0] }));
     }
     const [vBuf, aBuf] = await Promise.all([vResp.arrayBuffer(), aResp.arrayBuffer()]);
-    const muxed = await muxVideoAndAudioBuffers(vBuf, aBuf);
+    const wantH264 = options?.transcodeToH264 ?? Boolean(settings.value.transcodeToH264);
+    const muxed = await muxVideoAndAudioBuffers(
+      vBuf,
+      aBuf,
+      (st) => showToast(st),
+      { transcodeToH264: wantH264 }
+    );
     const saved = saveBlobToDisk(muxed, resolveDownloadFilename(videoItem, 'mp4'), 'mp4');
     playSuccessSound();
     const codec = extractCodecHint(videoItem);
@@ -1087,6 +1098,7 @@ onUnmounted(() => {
       :open="variantModalOpen"
       :group="variantTargetGroup"
       :paired-audio-url="variantTargetGroup ? getPairedAudioUrl(variantTargetGroup) : ''"
+      :default-transcode-h264="Boolean(settings.transcodeToH264)"
       :t="t"
       :on-download="handleDownloadSingle"
       :on-mux-pair-download="handleMuxPairDownload"
@@ -1099,6 +1111,7 @@ onUnmounted(() => {
       :items="allItems"
       :preselect-video-id="muxPreVideoId"
       :preselect-audio-id="muxPreAudioId"
+      :default-transcode-h264="Boolean(settings.transcodeToH264)"
       :t="t"
       :ensure-referer-rule="ensureRefererRule"
       :save-blob-to-disk="saveBlobToDisk"

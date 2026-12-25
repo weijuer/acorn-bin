@@ -14,6 +14,8 @@ export interface MediaSettings {
   lang: AppLang;
   theme: AppTheme;
   filenameTemplate: string;
+  useFilenameTemplate?: boolean;
+  transcodeToH264?: boolean;
   customExtensions: string[];
   ignoredHosts?: string[];
 }

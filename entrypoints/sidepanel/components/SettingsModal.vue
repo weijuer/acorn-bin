@@ -25,7 +25,9 @@ const form = reactive({
   onlyActivePlayback: true,
   showBadge: true,
   soundEnabled: true,
-  hideSegments: false,
+  hideSegments: true,
+  useFilenameTemplate: true,
+  transcodeToH264: false,
   minSizeKb: 0,
   filenameTemplate: '',
   customExtText: '',
@@ -44,6 +46,8 @@ watch(
     form.showBadge = props.settings.showBadge !== false;
     form.soundEnabled = props.settings.soundEnabled !== false;
     form.hideSegments = Boolean(props.settings.hideSegments);
+    form.useFilenameTemplate = props.settings.useFilenameTemplate !== false;
+    form.transcodeToH264 = Boolean(props.settings.transcodeToH264);
     form.minSizeKb = Math.round((props.settings.minSize || 0) / 1024);
     form.filenameTemplate = props.settings.filenameTemplate || '';
     form.customExtText = (props.settings.customExtensions || []).join(', ');
@@ -69,6 +73,8 @@ function handleSave() {
     showBadge: form.showBadge,
     soundEnabled: form.soundEnabled,
     hideSegments: form.hideSegments,
+    useFilenameTemplate: form.useFilenameTemplate,
+    transcodeToH264: form.transcodeToH264,
     minSize: Math.max(0, Number(form.minSizeKb) || 0) * 1024,
     filenameTemplate: form.filenameTemplate.trim(),
     customExtensions,
@@ -144,6 +150,20 @@ function handleSave() {
           <span>{{ t('setHideSegments') }}</span>
           <span class="switch">
             <input v-model="form.hideSegments" type="checkbox" role="switch" switch />
+            <span class="slider"></span>
+          </span>
+        </label>
+        <label class="setting-row">
+          <span>{{ t('setTranscodeH264') }}</span>
+          <span class="switch">
+            <input v-model="form.transcodeToH264" type="checkbox" role="switch" switch />
+            <span class="slider"></span>
+          </span>
+        </label>
+        <label class="setting-row">
+          <span>{{ t('setUseTemplate') }}</span>
+          <span class="switch">
+            <input v-model="form.useFilenameTemplate" type="checkbox" role="switch" switch />
             <span class="slider"></span>
           </span>
         </label>

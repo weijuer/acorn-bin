@@ -10,6 +10,7 @@ const props = defineProps<{
   items: MediaItem[];
   preselectVideoId?: string | null;
   preselectAudioId?: string | null;
+  defaultTranscodeH264?: boolean;
   t: (key: string, vars?: Record<string, string | number>) => string;
   ensureRefererRule: (url: string, referer: string) => Promise<void>;
   saveBlobToDisk: (blob: Blob, rawName: string, ext?: string) => string;
@@ -29,6 +30,7 @@ const audios = computed(() => props.items.filter((i) => i.category === 'audio' &
 
 const selectedVideoId = ref('');
 const selectedAudioId = ref('');
+const transcodeH264 = ref(Boolean(props.defaultTranscodeH264));
 const busy = ref(false);
 const progressPct = ref(0);
 const statusText = ref('');
@@ -39,6 +41,7 @@ watch(
     if (!isOpen) return;
     selectedVideoId.value = props.preselectVideoId || videos.value[0]?.id || '';
     selectedAudioId.value = props.preselectAudioId || audios.value[0]?.id || '';
+    transcodeH264.value = Boolean(props.defaultTranscodeH264);
     busy.value = false;
     progressPct.value = 0;
     statusText.value = '';
@@ -70,9 +73,14 @@ async function startMux() {
     const [vBuf, aBuf] = await Promise.all([vRes.arrayBuffer(), aRes.arrayBuffer()]);
 
     progressPct.value = 65;
-    const mergedBlob = await muxVideoAndAudioBuffers(vBuf, aBuf, (st) => {
-      statusText.value = st;
-    });
+    const mergedBlob = await muxVideoAndAudioBuffers(
+      vBuf,
+      aBuf,
+      (st) => {
+        statusText.value = st;
+      },
+      { transcodeToH264: transcodeH264.value }
+    );
 
     progressPct.value = 100;
     const baseName = (vItem.filename || 'muxed_video').replace(/\.[^.]+$/, '');
@@ -114,6 +122,13 @@ async function startMux() {
           </option>
         </select>
       </div>
+      <label class="setting-row" style="padding: 6px 0; font-size: 12px">
+        <span>{{ t('transcodeH264Label') }}</span>
+        <span class="switch">
+          <input v-model="transcodeH264" type="checkbox" role="switch" switch />
+          <span class="slider"></span>
+        </span>
+      </label>
       <div v-if="statusText" style="display: flex; flex-direction: column; gap: 6px">
         <div class="muted">{{ statusText }}</div>
         <div class="progress-bar"><div class="progress-fill" :style="{ width: `${progressPct}%` }" /></div>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, toRef } from 'vue';
+import { computed, ref, toRef, watch } from 'vue';
 import {
   extractCodecHint,
   extractResolutionFromUrl,
@@ -13,15 +13,24 @@ const props = defineProps<{
   open: boolean;
   group: MediaGroup | null;
   pairedAudioUrl?: string;
+  defaultTranscodeH264?: boolean;
   t: (key: string, vars?: Record<string, string | number>) => string;
   onDownload: (item: MediaItem) => Promise<void>;
-  onMuxPairDownload: (videoItem: MediaItem, audioUrl: string) => Promise<void>;
+  onMuxPairDownload: (videoItem: MediaItem, audioUrl: string, options?: { transcodeToH264?: boolean }) => Promise<void>;
   onOpenM3u8?: (item: MediaItem) => void;
 }>();
 
 const emit = defineEmits<{ close: [] }>();
 const dialogRef = ref<HTMLDialogElement | null>(null);
 const busyId = ref('');
+const transcodeH264 = ref(Boolean(props.defaultTranscodeH264));
+
+watch(
+  () => [props.open, props.defaultTranscodeH264] as const,
+  ([isOpen, def]) => {
+    if (isOpen) transcodeH264.value = Boolean(def);
+  }
+);
 
 useModalDialog(dialogRef, toRef(props, 'open'), () => emit('close'));
 
@@ -61,7 +70,7 @@ async function handleAction(v: MediaItem, mux: boolean) {
   busyId.value = v.id;
   try {
     if (mux && props.pairedAudioUrl) {
-      await props.onMuxPairDownload(v, props.pairedAudioUrl);
+      await props.onMuxPairDownload(v, props.pairedAudioUrl, { transcodeToH264: transcodeH264.value });
     } else {
       await props.onDownload(v);
     }
@@ -80,13 +89,21 @@ async function handleAction(v: MediaItem, mux: boolean) {
     </div>
     <div class="modal-body">
       <p class="muted">{{ t('variantModalDesc', { count: visibleVariants.length }) }}</p>
+      <label v-if="pairedAudioUrl" class="setting-row" style="padding: 6px 0 10px; font-size: 12px">
+        <span>{{ t('transcodeH264Label') }}</span>
+        <span class="switch">
+          <input v-model="transcodeH264" type="checkbox" role="switch" switch />
+          <span class="slider"></span>
+        </span>
+      </label>
       <div v-for="v in visibleVariants" :key="v.id" class="variant-item">
-        <div style="min-width: 0; flex: 1">
-          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
-            <strong>{{ variantTitle(v) }}</strong>
+        <div style="min-width: 0; flex: 1; overflow: hidden">
+          <div style="display: flex; align-items: center; gap: 6px; min-width: 0">
+            <strong class="variant-title" :title="variantTitle(v)">{{ variantTitle(v) }}</strong>
             <span
               v-if="extractCodecHint(v)"
               class="badge"
+              style="flex-shrink: 0"
               :class="extractCodecHint(v) === 'H264' ? 'badge-codec-h264' : 'badge-codec-other'"
             >
               {{ extractCodecHint(v) }}

@@ -21,6 +21,8 @@ export const DEFAULT_SETTINGS: MediaSettings = {
   lang: 'zh-CN',
   theme: 'auto',
   filenameTemplate: '',
+  useFilenameTemplate: true,
+  transcodeToH264: false,
   customExtensions: [],
   ignoredHosts: []
 };
