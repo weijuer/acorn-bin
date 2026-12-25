@@ -563,7 +563,31 @@ export default defineBackground(() => {
       }
 
       if (mediaByTab[tabId]) {
-        if (enforceSinglePlaying(mediaByTab[tabId], activePlayingUrl)) {
+        // Backfill poster (and domOrder/duration) from scanned <video> blob elements onto matching real streams
+        let backfilled = false;
+        for (const raw of filteredRaw) {
+          const posterStr = raw.poster || '';
+          if (!posterStr) continue;
+          const thumbIdMatch = posterStr.match(/\/(?:amplify_video_thumb|ext_tw_video_thumb)\/(\d{6,})/);
+          const posterMediaId = thumbIdMatch ? thumbIdMatch[1] : '';
+          if (!posterMediaId) continue;
+          for (const t of mediaByTab[tabId]) {
+            if (!t.url.includes(posterMediaId)) continue;
+            if (!t.poster) {
+              t.poster = posterStr;
+              backfilled = true;
+            }
+            if (typeof raw.duration === 'number' && raw.duration > 0 && !t.duration) {
+              t.duration = raw.duration;
+              backfilled = true;
+            }
+            if (typeof raw.domOrder === 'number' && typeof t.domOrder !== 'number') {
+              t.domOrder = raw.domOrder;
+              backfilled = true;
+            }
+          }
+        }
+        if (enforceSinglePlaying(mediaByTab[tabId], activePlayingUrl) || backfilled) {
           schedulePersist();
           notifySidePanel(tabId);
         }
