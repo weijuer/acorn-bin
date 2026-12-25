@@ -205,6 +205,20 @@ function tryCapturePreviewFrame() {
     const ctx = c.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(v, 0, 0, c.width, c.height);
+    // Reject solid black / un-decoded initial frames so we retry on next event
+    try {
+      const sample = ctx.getImageData(0, 0, c.width, c.height).data;
+      let lumSum = 0;
+      let count = 0;
+      const step = Math.max(4, Math.floor(sample.length / 64) * 4);
+      for (let i = 0; i < sample.length; i += step) {
+        lumSum += sample[i] + sample[i + 1] + sample[i + 2];
+        count += 3;
+      }
+      if (count > 0 && lumSum / count < 8) return;
+    } catch {
+      // ignore getImageData security errors
+    }
     const dataUrl = c.toDataURL('image/jpeg', 0.65);
     if (dataUrl && dataUrl.length > 64) capturedThumb.value = dataUrl;
   } catch {

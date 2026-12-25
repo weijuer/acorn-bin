@@ -161,7 +161,8 @@ function decodeInstagramEfg(rawUrl: string): string {
     const efg = u.searchParams.get('efg');
     if (!efg) return '';
     const b64 = efg.replace(/-/g, '+').replace(/_/g, '/');
-    return atob(b64);
+    const pad = (4 - (b64.length % 4)) % 4;
+    return atob(b64 + '='.repeat(pad));
   } catch {
     return '';
   }
