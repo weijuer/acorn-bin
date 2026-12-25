@@ -1,6 +1,6 @@
 {
   "name": "acornbin",
-  "version": "5.0.0",
+  "version": "5.0.1",
   "private": true,
   "type": "module",
   "description": "松果仓 (AcornBin) — WXT + Vue 3 + TypeScript Chrome MV3 Side Panel extension.",

@@ -2,7 +2,7 @@
 
 > **Last Updated**: 2026-12-25
 > **Extension Name**: AcornBin / 松果仓 (`__MSG_extName__`)
-> **Version**: 5.0.0
+> **Version**: 5.0.1
 > **Manifest Version**: 3 (`minimum_chrome_version: 114`)
 
 ---

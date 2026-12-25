@@ -5,6 +5,7 @@ import {
   buildCurlCommand,
   classifyMedia,
   countMediaGroups,
+  DEFAULT_SETTINGS,
   deduplicateBlobAgainstRealStreams,
   enforceSinglePlaying,
   extractCodecHint,
@@ -437,4 +438,11 @@ test('classifyMedia rejects TypeScript .ts source files while accepting MPEG-TS 
   assert.equal(classifyMedia('https://example.com/code.ts', 'text/typescript').isMedia, false);
   assert.equal(classifyMedia('https://cdn.example.com/hls/seg_001.ts', 'video/mp2t').category, 'segment');
   assert.equal(classifyMedia('https://cdn.example.com/hls/seg_002.ts', 'application/octet-stream').category, 'segment');
+});
+
+test('classifyMedia rejects GIFs and X tweet_video loops; hideSegments defaults to true', () => {
+  assert.equal(DEFAULT_SETTINGS.hideSegments, true);
+  assert.equal(classifyMedia('https://example.com/funny.gif', 'image/gif').isMedia, false);
+  assert.equal(classifyMedia('https://example.com/anim.mp4', 'video/gif').isMedia, false);
+  assert.equal(classifyMedia('https://video.twimg.com/tweet_video/abc123.mp4', 'video/mp4').isMedia, false);
 });

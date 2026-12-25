@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v5.0.0-0a84ff?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-v5.0.1-0a84ff?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" alt="License" />
   <img src="https://img.shields.io/badge/Chrome-MV3%20SidePanel-f59e0b?style=flat-square" alt="Chrome MV3" />
   <img src="https://img.shields.io/badge/stack-WXT%20%2B%20Vue%203%20%2B%20TS-38bdf8?style=flat-square" alt="Tech Stack" />
@@ -156,7 +156,7 @@ npm run dev
 ```bash
 npm run typecheck   # vue-tsc --noEmit 严格类型检查
 npm run build       # 构建生产扩展到 .output/chrome-mv3
-npm run zip         # 打包生成 .output/acornbin-5.0.0-chrome.zip
+npm run zip         # 打包生成 .output/acornbin-5.0.1-chrome.zip
 npm test            # 运行全部单元测试 (16/16)
 ```
 
