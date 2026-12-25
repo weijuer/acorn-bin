@@ -377,7 +377,9 @@ async function resolveGroupAudioUri(item: MediaItem): Promise<string> {
   const siblings = allItems.value.filter(
     (x) => x.id !== item.id && !x.isBlob && getMediaGroupKey(x) === grpKey
   );
-  const direct = siblings.find((x) => x.category === 'audio' || /mp4a|audio/i.test(x.url));
+  const direct =
+    siblings.find((x) => x.ext === 'm3u8' && (x.category === 'audio' || /mp4a|audio/i.test(x.url))) ||
+    siblings.find((x) => x.ext !== 'm4s' && x.ext !== 'ts' && (x.category === 'audio' || /mp4a|audio/i.test(x.url)));
   if (direct) {
     groupAudioUriCache.set(grpKey, direct.url);
     return direct.url;

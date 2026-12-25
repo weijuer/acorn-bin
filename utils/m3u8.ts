@@ -275,7 +275,10 @@ export async function downloadAndMergeM3U8(
         headers.Range = `bytes=${start}-${start + len - 1}`;
       }
     }
-    const mapRes = await fetchWithRetry(initMapUrl, { credentials: 'include', headers, signal });
+    let mapRes = await fetchWithRetry(initMapUrl, { credentials: 'include', headers, signal });
+    if (!mapRes.ok && headers.Range) {
+      mapRes = await fetchWithRetry(initMapUrl, { credentials: 'include', signal });
+    }
     if (mapRes.ok) {
       initChunk = new Uint8Array(await mapRes.arrayBuffer());
     }

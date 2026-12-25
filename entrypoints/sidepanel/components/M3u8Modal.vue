@@ -258,14 +258,18 @@ async function handleMergeDownload() {
 
     if (audioBlob) {
       progressText.value = props.t('m3u8MuxingMp4');
-      const [vBuf, aBuf] = await Promise.all([videoBlob.arrayBuffer(), audioBlob.arrayBuffer()]);
-      const muxedBlob = await muxVideoAndAudioBuffers(vBuf, aBuf, (st) => {
-        progressText.value = st;
-      });
-      const saved = props.saveBlobToDisk(muxedBlob, `${resolvedBase}.mp4`, 'mp4');
-      handleClose();
-      emit('success', props.t('m3u8MuxDoneToast', { name: saved }));
-      return;
+      try {
+        const [vBuf, aBuf] = await Promise.all([videoBlob.arrayBuffer(), audioBlob.arrayBuffer()]);
+        const muxedBlob = await muxVideoAndAudioBuffers(vBuf, aBuf, (st) => {
+          progressText.value = st;
+        });
+        const saved = props.saveBlobToDisk(muxedBlob, `${resolvedBase}.mp4`, 'mp4');
+        handleClose();
+        emit('success', props.t('m3u8MuxDoneToast', { name: saved }));
+        return;
+      } catch (muxErr) {
+        console.warn('M3U8 audio mux failed, falling back to video only:', muxErr);
+      }
     }
 
     const outExt = parsed.value.initMapUrl ? 'mp4' : 'ts';
