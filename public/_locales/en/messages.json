@@ -1,0 +1,29 @@
+{
+  "extName": {
+    "message": "AcornBin"
+  },
+  "extDescription": {
+    "message": "Chrome Side Panel media sniffer with auto network capture, active page scanning, M3U8 parsing, and audio/video MP4 muxing."
+  },
+  "actionTitle": {
+    "message": "Open AcornBin Side Panel"
+  },
+  "ctxScanPlaying": {
+    "message": "Sniff actively playing media"
+  },
+  "ctxAddMedia": {
+    "message": "Add this media to Sniffer list"
+  },
+  "ctxAddLink": {
+    "message": "Sniff as media link"
+  },
+  "reverseLocateBtn": {
+    "message": "↗ Locate"
+  },
+  "pageIdentifyBtn": {
+    "message": "◎ Capture"
+  },
+  "pagePipBtn": {
+    "message": "PiP"
+  }
+}

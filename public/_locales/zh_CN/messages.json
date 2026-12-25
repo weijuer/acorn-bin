@@ -1,0 +1,29 @@
+{
+  "extName": {
+    "message": "松果仓 · AcornBin"
+  },
+  "extDescription": {
+    "message": "Chrome 侧边栏音视频嗅探工具，支持自动网络嗅探、页面主动扫描识别、右键菜单嗅探、M3U8 解析与合并下载。"
+  },
+  "actionTitle": {
+    "message": "打开松果仓侧边栏"
+  },
+  "ctxScanPlaying": {
+    "message": "嗅探当前活跃播放音视频"
+  },
+  "ctxAddMedia": {
+    "message": "添加此音视频到嗅探列表"
+  },
+  "ctxAddLink": {
+    "message": "作为音视频链接嗅探"
+  },
+  "reverseLocateBtn": {
+    "message": "↗ 定位"
+  },
+  "pageIdentifyBtn": {
+    "message": "◎ 识别"
+  },
+  "pagePipBtn": {
+    "message": "画中画"
+  }
+}

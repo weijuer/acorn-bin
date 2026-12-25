@@ -1,0 +1,377 @@
+export default defineContentScript({
+  matches: ['<all_urls>'],
+  runAt: 'document_start',
+  allFrames: true,
+  main() {
+    window.addEventListener('message', (event) => {
+      if (event.source !== window) return;
+      const data = event.data as {
+        __mediaSnifferStream?: boolean;
+        __mediaSnifferMseBlob?: boolean;
+        __mediaSnifferYtFormats?: boolean;
+        formats?: unknown[];
+        url?: string;
+        referer?: string;
+        title?: string;
+      } | null;
+      if (!data) return;
+      try {
+        if (data.__mediaSnifferStream && data.url) {
+          chrome.runtime.sendMessage({
+            type: 'ADD_DISGUISED_STREAM',
+            url: data.url,
+            referer: data.referer || location.href
+          });
+        } else if (data.__mediaSnifferMseBlob && data.url) {
+          chrome.runtime.sendMessage({
+            type: 'ADD_MSE_BLOB',
+            url: data.url,
+            title: data.title || document.title || '',
+            referer: location.href
+          });
+        } else if (data.__mediaSnifferYtFormats && Array.isArray(data.formats)) {
+          chrome.runtime.sendMessage({
+            type: 'ADD_YT_FORMATS',
+            formats: data.formats,
+            title: data.title || document.title || '',
+            referer: location.href
+          });
+        }
+      } catch {
+        // ignore if extension context invalidated
+      }
+    });
+
+    // Real-time single-active-playback tracker (play / playing / pause / ended)
+    let lastPlayingUrl = '';
+
+    function sendPlaybackState(url: string, isPlaying: boolean) {
+      try {
+        chrome.runtime.sendMessage({
+          type: 'PLAYBACK_STATE',
+          url,
+          isPlaying
+        });
+      } catch {
+        // ignore if extension context invalidated
+      }
+    }
+
+    function getMediaUrl(el: EventTarget | null): string {
+      if (!(el instanceof HTMLMediaElement)) return '';
+      return (el.currentSrc || el.src || '').trim();
+    }
+
+    function onMediaPlay(event: Event) {
+      const el = event.target;
+      if (!(el instanceof HTMLMediaElement) || el.paused || el.ended) return;
+      const url = getMediaUrl(el);
+      if (!url || url.startsWith('data:')) return;
+      if (lastPlayingUrl === url) return;
+      lastPlayingUrl = url;
+      sendPlaybackState(url, true);
+    }
+
+    function onMediaPauseOrEnd(event: Event) {
+      const el = event.target;
+      if (!(el instanceof HTMLMediaElement)) return;
+      const url = getMediaUrl(el);
+      if (!url || url !== lastPlayingUrl) return;
+      lastPlayingUrl = '';
+      sendPlaybackState(url, false);
+    }
+
+    document.addEventListener('play', onMediaPlay, true);
+    document.addEventListener('playing', onMediaPlay, true);
+    document.addEventListener('pause', onMediaPauseOrEnd, true);
+    document.addEventListener('ended', onMediaPauseOrEnd, true);
+
+    function captureVideoPoster(video: HTMLVideoElement): string {
+      if (video.poster) {
+        try {
+          return new URL(video.poster, location.href).href;
+        } catch {
+          return video.poster;
+        }
+      }
+      if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return '';
+      try {
+        const maxW = 180;
+        const scale = Math.min(1, maxW / video.videoWidth);
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(video.videoWidth * scale));
+        c.height = Math.max(1, Math.round(video.videoHeight * scale));
+        const ctx = c.getContext('2d');
+        if (!ctx) return '';
+        ctx.drawImage(video, 0, 0, c.width, c.height);
+        return c.toDataURL('image/jpeg', 0.6);
+      } catch {
+        return '';
+      }
+    }
+
+    function cleanPageTitle(raw: string): string {
+      return (raw || '')
+        .replace(/^\(\d+\+?\)\s*/, '')
+        .replace(/\s*[|/·–-]\s*(X|Twitter|Instagram|YouTube|TikTok|小红书|哔哩哔哩|bilibili).*$/i, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 32);
+    }
+
+    function extractVideoTitle(video: HTMLVideoElement): string {
+      const attr = (video.getAttribute('aria-label') || video.getAttribute('title') || '').trim();
+      if (attr && !/^(embedded video|嵌入式视频|video|audio|media|play|pause)$/i.test(attr)) {
+        return attr.replace(/\s+/g, ' ').slice(0, 32);
+      }
+      const article = video.closest('article, [role="article"], figure');
+      if (article) {
+        const tweetText = article.querySelector('[data-testid="tweetText"]');
+        const candidate = tweetText || article.querySelector('figcaption, h1, h2, h3');
+        const txt = (candidate?.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt && txt.length >= 2) return txt.slice(0, 32);
+      }
+      return cleanPageTitle(document.title || '');
+    }
+
+    function extractVideoMeta(video: HTMLVideoElement) {
+      const videos = Array.from(document.querySelectorAll('video'));
+      const domOrder = videos.indexOf(video);
+      const resolution =
+        video.videoWidth && video.videoHeight ? `${video.videoWidth}x${video.videoHeight}` : '';
+      const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+      const poster = captureVideoPoster(video);
+      const url = (video.currentSrc || video.src || '').trim();
+      const title = extractVideoTitle(video);
+      return { url, poster, resolution, duration, title, domOrder: domOrder >= 0 ? domOrder : undefined };
+    }
+
+    // Automatically report video first-frame thumbnail & metadata when loaded/playing
+    const reportedMetaUrls = new Set<string>();
+    const metaRetryCounts = new Map<string, number>();
+
+    function sendVideoMeta(video: HTMLVideoElement, retry = 0) {
+      if (!document.contains(video)) return;
+      const meta = extractVideoMeta(video);
+      if (!meta.url || meta.url.startsWith('data:')) return;
+      const key = `${meta.url}|${Boolean(meta.poster)}|${meta.resolution}`;
+      if (reportedMetaUrls.has(key)) return;
+      try {
+        chrome.runtime.sendMessage(
+          {
+            type: 'UPDATE_MEDIA_META',
+            ...meta,
+            title: meta.title || document.title || '',
+            referer: location.href
+          },
+          (res) => {
+            if (chrome.runtime.lastError) return;
+            if (res?.ok) {
+              if (reportedMetaUrls.size > 300) reportedMetaUrls.clear();
+              reportedMetaUrls.add(key);
+              metaRetryCounts.delete(key);
+            } else if (retry < 3) {
+              const prev = metaRetryCounts.get(key) || 0;
+              if (prev < 3) {
+                metaRetryCounts.set(key, prev + 1);
+                setTimeout(() => sendVideoMeta(video, retry + 1), 350);
+              }
+            }
+          }
+        );
+      } catch {
+        // ignore
+      }
+    }
+
+    function reportVideoMeta(event: Event) {
+      const el = event.target;
+      if (!(el instanceof HTMLVideoElement)) return;
+      sendVideoMeta(el, 0);
+    }
+
+    document.addEventListener('loadedmetadata', reportVideoMeta, true);
+    document.addEventListener('canplay', reportVideoMeta, true);
+    document.addEventListener('loadeddata', reportVideoMeta, true);
+    document.addEventListener('playing', reportVideoMeta, true);
+    document.addEventListener('seeked', reportVideoMeta, true);
+
+    // Fast initial sweep for videos already ready before listeners fired
+    setTimeout(() => {
+      document.querySelectorAll<HTMLVideoElement>('video').forEach((v) => {
+        if (v.readyState >= 1 || v.poster) sendVideoMeta(v, 0);
+      });
+    }, 250);
+
+    // Reverse Locate + Identify + PiP floating toolbar on hovered page <video> elements
+    const REVERSE_BAR_ID = '__media-sniffer-video-toolbar';
+    let hoveredVideo: HTMLVideoElement | null = null;
+    let hideTimer: ReturnType<typeof setTimeout> | null = null;
+    let hoverBar: HTMLDivElement | null = null;
+
+    function createPillBtn(label: string, onClick: (e: MouseEvent) => void): HTMLButtonElement {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = label;
+      btn.style.cssText =
+        'border:none;background:transparent;color:#fff;padding:4px 9px;border-radius:999px;' +
+        'font:600 11px/1.2 -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer;' +
+        'white-space:nowrap;transition:background 0.14s ease,transform 0.12s ease;';
+      btn.addEventListener('mouseenter', () => {
+        btn.style.background = 'rgba(255,255,255,0.18)';
+      });
+      btn.addEventListener('mouseleave', () => {
+        btn.style.background = 'transparent';
+      });
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        btn.style.transform = 'scale(0.92)';
+        setTimeout(() => {
+          btn.style.transform = 'scale(1)';
+        }, 120);
+        onClick(e);
+      });
+      return btn;
+    }
+
+    function getOrCreateHoverBar(): HTMLDivElement {
+      if (hoverBar && document.body.contains(hoverBar)) return hoverBar;
+      const bar = document.createElement('div');
+      bar.id = REVERSE_BAR_ID;
+      bar.style.cssText =
+        'position:fixed;z-index:2147483647;display:none;align-items:center;gap:2px;' +
+        'padding:2px;border-radius:999px;border:1px solid rgba(255,255,255,0.24);' +
+        'background:rgba(15,23,42,0.80);color:#fff;' +
+        'backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);' +
+        'box-shadow:0 6px 20px rgba(0,0,0,0.36);transition:opacity 0.16s ease;' +
+        'pointer-events:auto;';
+
+      const locateBtn = createPillBtn(
+        chrome.i18n.getMessage('reverseLocateBtn') || '↗ 定位',
+        () => {
+          if (!hoveredVideo) return;
+          const meta = extractVideoMeta(hoveredVideo);
+          try {
+            chrome.runtime.sendMessage({
+              type: 'FOCUS_FROM_PAGE',
+              url: meta.url,
+              poster: meta.poster,
+              videoIndex: meta.domOrder ?? -1
+            });
+          } catch {
+            // ignore
+          }
+        }
+      );
+
+      const identifyBtn = createPillBtn(
+        chrome.i18n.getMessage('pageIdentifyBtn') || '◎ 识别',
+        () => {
+          if (!hoveredVideo) return;
+          const meta = extractVideoMeta(hoveredVideo);
+          if (!meta.url) return;
+          try {
+            chrome.runtime.sendMessage({
+              type: 'IDENTIFY_SINGLE_MEDIA',
+              ...meta,
+              isPlaying: !hoveredVideo.paused && !hoveredVideo.ended,
+              title: meta.title || document.title || '',
+              referer: location.href
+            });
+          } catch {
+            // ignore
+          }
+        }
+      );
+
+      const pipBtn = createPillBtn(
+        chrome.i18n.getMessage('pagePipBtn') || '画中画',
+        async () => {
+          if (!hoveredVideo) return;
+          try {
+            if (document.pictureInPictureElement === hoveredVideo) {
+              await document.exitPictureInPicture();
+            } else {
+              await hoveredVideo.requestPictureInPicture();
+            }
+          } catch {
+            // ignore
+          }
+        }
+      );
+
+      bar.append(locateBtn, identifyBtn, pipBtn);
+      bar.addEventListener('mouseenter', () => {
+        if (hideTimer) clearTimeout(hideTimer);
+      });
+      bar.addEventListener('mouseleave', () => scheduleHide());
+      document.body.appendChild(bar);
+      hoverBar = bar;
+      return bar;
+    }
+
+    function positionHoverBar(video: HTMLVideoElement) {
+      const rect = video.getBoundingClientRect();
+      if (rect.width < 120 || rect.height < 80) {
+        if (hoverBar) hoverBar.style.display = 'none';
+        return;
+      }
+      const bar = getOrCreateHoverBar();
+      bar.style.display = 'inline-flex';
+      const barW = bar.offsetWidth || 185;
+      bar.style.top = `${Math.max(8, rect.top + 8)}px`;
+      bar.style.left = `${Math.max(8, Math.min(window.innerWidth - barW - 8, rect.right - barW - 8))}px`;
+    }
+
+    function scheduleHide() {
+      if (hideTimer) clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => {
+        if (hoverBar) hoverBar.style.display = 'none';
+        hoveredVideo = null;
+      }, 240);
+    }
+
+    document.addEventListener(
+      'mouseover',
+      (e) => {
+        const target = e.target;
+        if (hoverBar && target instanceof Node && hoverBar.contains(target)) {
+          if (hideTimer) clearTimeout(hideTimer);
+          return;
+        }
+        const video =
+          target instanceof HTMLVideoElement
+            ? target
+            : target instanceof Element
+              ? target.closest('video')
+              : null;
+        if (!video) return;
+        if (hideTimer) clearTimeout(hideTimer);
+        hoveredVideo = video;
+        positionHoverBar(video);
+      },
+      true
+    );
+
+    document.addEventListener(
+      'mouseout',
+      (e) => {
+        if (e.target === hoveredVideo) {
+          scheduleHide();
+        }
+      },
+      true
+    );
+
+    window.addEventListener(
+      'scroll',
+      () => {
+        if (hoveredVideo && hoverBar && hoverBar.style.display !== 'none') {
+          positionHoverBar(hoveredVideo);
+        }
+      },
+      { passive: true, capture: true }
+    );
+  }
+});
