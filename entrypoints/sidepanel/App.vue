@@ -12,7 +12,7 @@ import {
   isHostIgnored,
   sanitizeFilename
 } from '../../utils/media';
-import { isIsoBmff, muxVideoAndAudioBuffers, parseIsoBmffTracks } from '../../utils/muxer';
+import { buildMp4FromTracks, isIsoBmff, muxVideoAndAudioBuffers, parseIsoBmffTracks } from '../../utils/muxer';
 import {
   playErrorSound,
   playSniffSound,
@@ -486,6 +486,21 @@ async function loadHlsPreview(item: MediaItem, fullLength = false) {
         }
       } catch (err) {
         console.warn('Preview audio mux failed:', err);
+      }
+    }
+
+    // Remux partial video-only fMP4 previews so mvhd/mehd duration matches loaded segments (e.g. 15s, not full 48s)
+    if (isPartial && !hasAudio) {
+      try {
+        const u8 = new Uint8Array(await finalBlob.arrayBuffer());
+        if (isIsoBmff(u8)) {
+          const tracks = parseIsoBmffTracks(u8);
+          if (tracks.length > 0) {
+            finalBlob = buildMp4FromTracks(tracks);
+          }
+        }
+      } catch {
+        // keep original preview blob if remux fails
       }
     }
 

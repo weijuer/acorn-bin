@@ -740,10 +740,18 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   padding: 5px 8px;
   background: rgba(15, 23, 42, 0.78);
   color: #fff;
   font-size: 11px;
+}
+
+.preview-toolbar > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .toast {
