@@ -111,7 +111,7 @@ async function handleAction(v: MediaItem, mux: boolean) {
           </div>
           <div class="muted" style="font-size: 11px">
             {{ (v.ext || v.category).toUpperCase() }}
-            · {{ v.ext === 'm3u8' ? t('sizeOnParse') : (v.size > 0 ? formatBytes(v.size) : t('sizeUnknown')) }}
+            · {{ v.ext === 'm3u8' ? t('sizeOnParse') : (v.size >= 4096 ? formatBytes(v.size) : t('sizeUnknown')) }}
           </div>
         </div>
         <div style="display: flex; gap: 5px; flex-shrink: 0">
