@@ -1,8 +1,42 @@
-# 松果仓（AcornBin）
+<p align="center">
+  <img src="./public/icon/128.png" width="112" height="112" alt="松果仓 AcornBin Logo" />
+</p>
 
-> 把网页里闪过的光影与声音，一颗颗收进侧边栏的磨砂玻璃小仓。
+<h1 align="center">松果仓（AcornBin）</h1>
+
+<p align="center">
+  把网页里闪过的光影与声音，一颗颗收进侧边栏的磨砂玻璃小仓。
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/version-v5.0.0-0a84ff?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" alt="License" />
+  <img src="https://img.shields.io/badge/Chrome-MV3%20SidePanel-f59e0b?style=flat-square" alt="Chrome MV3" />
+  <img src="https://img.shields.io/badge/stack-WXT%20%2B%20Vue%203%20%2B%20TS-38bdf8?style=flat-square" alt="Tech Stack" />
+</p>
 
 基于 **WXT + Vue 3 + TypeScript** 与 **Chrome Manifest V3 `sidePanel` API** 构建的本地化音视频捕获、预览与整理侧边栏扩展。采用 **浅色 / 深色透明黑磨砂液态玻璃** 视觉风格（默认跟随系统），零广告、零远程代码、零数据上报。
+
+---
+
+## 界面预览
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="./docs/images/sidepanel-light.png" alt="浅色磨砂玻璃主界面" /><br />
+      <sub><b>浅色磨砂玻璃</b> · 列表与 1:1 缩略图预览</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/images/sidepanel-dark.png" alt="深色磨砂玻璃主界面" /><br />
+      <sub><b>深色透明黑磨砂</b> · 自动跟随系统主题</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/images/settings-dark.png" alt="设置弹窗" /><br />
+      <sub><b>设置面板</b> · 基础 / 高级分层开关</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -122,7 +156,7 @@ npm run dev
 ```bash
 npm run typecheck   # vue-tsc --noEmit 严格类型检查
 npm run build       # 构建生产扩展到 .output/chrome-mv3
-npm run zip         # 打包生成 .output/acornbin-1.0.0-chrome.zip
+npm run zip         # 打包生成 .output/acornbin-5.0.0-chrome.zip
 npm test            # 运行全部单元测试 (16/16)
 ```
 
