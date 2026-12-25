@@ -684,23 +684,24 @@ export async function transcodeVideoTrackToH264(
     return videoTrack;
   }
 
-  const width = videoTrack.width || 1280;
-  const height = videoTrack.height || 720;
+  // H.264 encoder requires even width/height dimensions
+  const width = Math.max(2, (videoTrack.width || 1280) & ~1);
+  const height = Math.max(2, (videoTrack.height || 720) & ~1);
   const timescale = videoTrack.timescale || 90000;
   const total = videoTrack.samples.length;
   if (total === 0) return videoTrack;
 
   const decoderCodecCandidates =
     codecTag === 'vp09'
-      ? ['vp09.00.10.08', 'vp09.00.31.08', 'vp09.00.41.08']
-      : ['av01.0.05M.08', 'av01.0.08M.08', 'av01.0.04M.08'];
+      ? ['vp09.00.10.08', 'vp09.00.31.08', 'vp09.00.41.08', 'vp09.00.51.08']
+      : ['av01.0.05M.08', 'av01.0.08M.08', 'av01.0.04M.08', 'av01.0.12M.08'];
   let decConfig: VideoDecoderConfig | null = null;
   for (const c of decoderCodecCandidates) {
     try {
       const sup = await VideoDecoder.isConfigSupported({
         codec: c,
-        codedWidth: width,
-        codedHeight: height
+        codedWidth: videoTrack.width || width,
+        codedHeight: videoTrack.height || height
       });
       if (sup.supported && sup.config) {
         decConfig = sup.config;
@@ -712,7 +713,7 @@ export async function transcodeVideoTrackToH264(
   }
   if (!decConfig) throw new Error(`不支持解码 ${codecTag}`);
 
-  const encCodecCandidates = ['avc1.4d002a', 'avc1.42e01f', 'avc1.4d001f'];
+  const encCodecCandidates = ['avc1.4d0032', 'avc1.64002a', 'avc1.4d002a', 'avc1.42e01f', 'avc1.4d001f'];
   let encConfig: VideoEncoderConfig | null = null;
   const targetBitrate = Math.max(800_000, Math.min(8_000_000, Math.round(width * height * 2.5)));
   for (const c of encCodecCandidates) {

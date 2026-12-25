@@ -574,14 +574,18 @@ export function extractResolutionFromUrl(url: string): string {
   if (m) return m[1];
   const efg = decodeInstagramEfg(url);
   if (efg) {
-    const wh = efg.match(/"width"\s*:\s*(\d{3,4})[\s\S]{0,60}?"height"\s*:\s*(\d{3,4})/);
+    const wh = efg.match(/"width"\s*:\s*(\d{3,4})[\s\S]{0,80}?"height"\s*:\s*(\d{3,4})/);
     if (wh) return `${wh[1]}x${wh[2]}`;
+    const hw = efg.match(/"height"\s*:\s*(\d{3,4})[\s\S]{0,80}?"width"\s*:\s*(\d{3,4})/);
+    if (hw) return `${hw[2]}x${hw[1]}`;
     const tagMatch = efg.match(/"vencode_tag"\s*:\s*"([^"]+)"/);
     if (tagMatch) {
       const tag = tagMatch[1];
       const p = tag.match(/(?:^|[_.-])(2160|1440|1080|720|540|480|360|270|240)p?(?:[_.-]|$)/i);
       if (p) return `${p[1]}p`;
     }
+    const qualMatch = efg.match(/(?:^|[_."-])(2160|1440|1080|720|540|480|360|270|240)p(?:[_."'-]|$)/i);
+    if (qualMatch) return `${qualMatch[1]}p`;
   }
   return '';
 }
