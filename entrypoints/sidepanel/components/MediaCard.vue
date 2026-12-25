@@ -49,6 +49,8 @@ const titleInputRef = ref<HTMLInputElement | null>(null);
 const videoRef = ref<HTMLVideoElement | null>(null);
 const pairedAudioRef = ref<HTMLAudioElement | null>(null);
 const posterBroken = ref(false);
+const capturedThumb = ref('');
+const effectivePoster = computed(() => (!posterBroken.value && item.value.poster) || capturedThumb.value || '');
 const busy = ref(false);
 const speed = ref(1.0);
 const speeds = [1, 1.5, 2, 0.5];
@@ -190,13 +192,41 @@ function cycleSpeed() {
 
 const canInlinePreview = computed(() => !item.value.isBlob && item.value.ext !== 'mpd');
 
+function tryCapturePreviewFrame() {
+  if (effectivePoster.value) return;
+  const v = videoRef.value;
+  if (!v || v.readyState < 2 || !v.videoWidth || !v.videoHeight) return;
+  try {
+    const maxW = 200;
+    const scale = Math.min(1, maxW / v.videoWidth);
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(v.videoWidth * scale));
+    c.height = Math.max(1, Math.round(v.videoHeight * scale));
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(v, 0, 0, c.width, c.height);
+    const dataUrl = c.toDataURL('image/jpeg', 0.65);
+    if (dataUrl && dataUrl.length > 64) capturedThumb.value = dataUrl;
+  } catch {
+    // ignore cross-origin tainted canvas
+  }
+}
+
 function handleThumbClick() {
   if (canInlinePreview.value) {
     props.onTogglePreview(item.value);
-  } else if (item.value.poster && !posterBroken.value && props.onZoomPoster) {
-    props.onZoomPoster(item.value.poster, displayTitle.value);
+  } else if (effectivePoster.value && props.onZoomPoster) {
+    props.onZoomPoster(effectivePoster.value, displayTitle.value);
   }
 }
+
+watch(
+  () => item.value?.id,
+  () => {
+    posterBroken.value = false;
+    capturedThumb.value = '';
+  }
+);
 
 watch(
   () => item.value?.poster,
@@ -232,7 +262,7 @@ watch(
       <div
         class="card-thumb"
         :class="{
-          'has-poster': Boolean(item.poster && !posterBroken),
+          'has-poster': Boolean(effectivePoster),
           'is-playable': canInlinePreview,
           'is-playing-preview': isPreviewOpen
         }"
@@ -240,12 +270,12 @@ watch(
         @click="handleThumbClick"
       >
         <img
-          v-if="item.poster && !posterBroken"
-          :src="item.poster"
+          v-if="effectivePoster"
+          :src="effectivePoster"
           alt=""
           class="card-thumb-img"
           referrerpolicy="no-referrer"
-          @error="posterBroken = true"
+          @error="() => { if (!capturedThumb) posterBroken = true; else capturedThumb = ''; }"
         />
         <svg v-else class="card-thumb-placeholder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
           <rect x="3" y="5" width="18" height="14" rx="2" />
@@ -399,9 +429,10 @@ watch(
             controls
             crossorigin="anonymous"
             :src="item.ext === 'm3u8' ? previewBlobUrl || '' : item.url"
+            @loadeddata="tryCapturePreviewFrame"
             @play="syncAudioAction('play')"
             @pause="syncAudioAction('pause')"
-            @seeked="syncAudioAction('seek')"
+            @seeked="() => { syncAudioAction('seek'); tryCapturePreviewFrame(); }"
             @ratechange="syncAudioAction('rate')"
             @volumechange="syncAudioAction('volume')"
           />
