@@ -115,7 +115,7 @@ const sizeBadgeText = computed(() => {
   if (it.ext === 'm3u8' || (it.ext === 'm4s' && props.group.items.length > 1)) {
     return props.t('sizeOnParse');
   }
-  if (it.size > 0) return formatBytes(it.size);
+  if (it.size >= 4096) return formatBytes(it.size);
   return props.t('sizeUnknown');
 });
 

@@ -81,9 +81,23 @@ export function useMediaGrouping(options: {
 
   const counts = computed(() => countMediaGroups(baseVisibleItems.value, Boolean(settings.value.hideSegments)));
 
+  const pairedAudioUrlSet = computed(() => {
+    const set = new Set<string>();
+    for (const item of baseVisibleItems.value) {
+      if (item.category !== 'video' || item.isBlob || item.ext === 'm3u8') continue;
+      const aUrl = findPairedAudioUrl(item, baseVisibleItems.value);
+      if (aUrl) set.add(aUrl);
+    }
+    return set;
+  });
+
   const filteredItems = computed(() => {
     const q = searchQuery.value.trim().toLowerCase();
+    const pairedSet = pairedAudioUrlSet.value;
     return baseVisibleItems.value.filter((item) => {
+      if (categoryFilter.value === 'all' && item.category === 'audio' && pairedSet.has(item.url)) {
+        return false;
+      }
       if (categoryFilter.value !== 'all') {
         if (item.category !== categoryFilter.value) return false;
       }
