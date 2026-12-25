@@ -1079,7 +1079,7 @@ onUnmounted(() => {
       :t="t"
       :on-download="handleDownloadSingle"
       :on-mux-pair-download="handleMuxPairDownload"
-      :on-copy-curl="(cmd) => copyText(cmd, t('curlCopiedToast'))"
+      :on-open-m3u8="(item) => { m3u8TargetItem = item; m3u8ModalOpen = true; }"
       @close="variantModalOpen = false"
     />
 

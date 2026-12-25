@@ -54,6 +54,8 @@ const speed = ref(1.0);
 const speeds = [1, 1.5, 2, 0.5];
 
 const isMasterM3u8 = computed(() => isMasterM3u8Item(item.value));
+const groupMasterM3u8 = computed(() => props.group.items.find((x) => isMasterM3u8Item(x)) || null);
+const isGroupPlaying = computed(() => props.group.items.some((x) => x.isPlaying));
 
 const displayTitle = computed(() => {
   const it = item.value;
@@ -261,7 +263,7 @@ watch(
       </div>
       <div class="card-main">
         <div class="card-tags-row">
-          <span v-if="item.isPlaying" class="badge badge-playing">{{ t('playing') }}</span>
+          <span v-if="isGroupPlaying" class="badge badge-playing">{{ t('playing') }}</span>
           <span class="badge" :class="`badge-${item.category}`">
             {{ (item.ext || item.category).toUpperCase() }}
           </span>
@@ -336,11 +338,11 @@ watch(
       </button>
 
       <button
-        v-if="item.ext === 'm3u8'"
+        v-if="item.ext === 'm3u8' || groupMasterM3u8"
         type="button"
         class="btn btn-xs btn-primary"
         :title="t('parseDownloadTooltip')"
-        @click="onOpenM3u8(item)"
+        @click="onOpenM3u8(item.ext === 'm3u8' ? item : groupMasterM3u8!)"
       >
         {{ t('parseDownload') }}
       </button>

@@ -113,10 +113,13 @@ export function useMediaGrouping(options: {
 
     for (const grp of list) {
       grp.items.sort((a, b) => {
-        if (Boolean(a.isPlaying) !== Boolean(b.isPlaying)) return a.isPlaying ? -1 : 1;
         const aMaster = isMasterM3u8Item(a) ? 1 : 0;
         const bMaster = isMasterM3u8Item(b) ? 1 : 0;
         if (aMaster !== bMaster) return bMaster - aMaster;
+        const aM3u8 = a.ext === 'm3u8' ? 1 : 0;
+        const bM3u8 = b.ext === 'm3u8' ? 1 : 0;
+        if (aM3u8 !== bM3u8) return bM3u8 - aM3u8;
+        if (Boolean(a.isPlaying) !== Boolean(b.isPlaying)) return a.isPlaying ? -1 : 1;
         const scoreDiff = getResolutionScore(b) - getResolutionScore(a);
         if (scoreDiff !== 0) return scoreDiff;
         const codecDiff = getCodecPreferenceScore(b) - getCodecPreferenceScore(a);
