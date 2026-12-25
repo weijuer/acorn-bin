@@ -3,6 +3,8 @@ export interface PlatformAdapter {
   matchHost: (hostname: string) => boolean;
   /** Return true if a URL should be completely ignored (e.g. silent looping GIF MP4s). */
   shouldIgnoreUrl?: (rawUrl: string) => boolean;
+  /** Return true if a DOM <video> element should be ignored for hover toolbar / capture (e.g. looping GIFs). */
+  shouldIgnoreVideo?: (video: HTMLVideoElement) => boolean;
   /** Return true if a URL represents an audio-only track on this platform. */
   isAudioUrl?: (rawUrl: string, mime?: string, itag?: string) => boolean;
   /** Extract a stable asset ID used to pair separate video & audio tracks of the same media. */

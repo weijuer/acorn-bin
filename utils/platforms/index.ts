@@ -27,6 +27,10 @@ export function shouldIgnoreByPlatform(rawUrl: string): boolean {
   return Boolean(getPlatformAdapter(rawUrl)?.shouldIgnoreUrl?.(rawUrl));
 }
 
+export function shouldIgnoreVideoByPlatform(pageUrl: string, video: HTMLVideoElement): boolean {
+  return Boolean(getPlatformAdapter(pageUrl)?.shouldIgnoreVideo?.(video));
+}
+
 export function extractPosterMediaId(posterUrl: string): string {
   if (!posterUrl) return '';
   for (const adapter of PLATFORM_ADAPTERS) {

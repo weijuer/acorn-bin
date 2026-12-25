@@ -62,14 +62,26 @@ const VERSION_SPECS_L: Array<[number, number, number, number, number, number, nu
   [15, 523, 22, 5, 87, 1, 88],
   [16, 589, 24, 5, 98, 1, 99],
   [17, 647, 28, 1, 107, 5, 108],
-  [18, 721, 30, 5, 120, 1, 121]
+  [18, 721, 30, 5, 120, 1, 121],
+  [19, 795, 28, 3, 113, 4, 114],
+  [20, 861, 28, 3, 107, 5, 108],
+  [21, 932, 28, 4, 116, 4, 117],
+  [22, 1006, 28, 2, 111, 7, 112],
+  [23, 1094, 30, 4, 121, 5, 122],
+  [24, 1174, 30, 6, 117, 4, 118],
+  [25, 1276, 26, 8, 106, 4, 107],
+  [26, 1370, 28, 10, 114, 2, 115],
+  [27, 1468, 30, 8, 122, 4, 123]
 ];
 
 const ALIGN_POS: Record<number, number[]> = {
   2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34],
   7: [6, 22, 38], 8: [6, 24, 42], 9: [6, 26, 46], 10: [6, 28, 50],
   11: [6, 30, 54], 12: [6, 32, 58], 13: [6, 34, 62], 14: [6, 26, 46, 66],
-  15: [6, 26, 48, 70], 16: [6, 26, 50, 74], 17: [6, 30, 54, 78], 18: [6, 30, 56, 82]
+  15: [6, 26, 48, 70], 16: [6, 26, 50, 74], 17: [6, 30, 54, 78], 18: [6, 30, 56, 82],
+  19: [6, 30, 58, 86], 20: [6, 34, 62, 90], 21: [6, 28, 50, 72, 94],
+  22: [6, 26, 50, 74, 98], 23: [6, 30, 54, 78, 102], 24: [6, 28, 54, 80, 106],
+  25: [6, 32, 58, 84, 110], 26: [6, 30, 58, 86, 114], 27: [6, 34, 62, 90, 118]
 };
 
 function encodeBitStream(bytes: Uint8Array, spec: [number, number, number, number, number, number, number]): Uint8Array {
@@ -278,7 +290,7 @@ export function renderQrToCanvas(canvas: HTMLCanvasElement, text: string, pxSize
   const n = matrix.length;
   const quiet = 4;
   const total = n + quiet * 2;
-  const scale = Math.max(2, Math.floor(pxSize / total));
+  const scale = Math.max(2, Math.floor(Math.max(pxSize, total * 2) / total));
   const dim = total * scale;
   canvas.width = dim;
   canvas.height = dim;

@@ -1,4 +1,4 @@
-import { getPlatformPosterSelectors } from '../utils/platforms';
+import { getPlatformPosterSelectors, shouldIgnoreVideoByPlatform } from '../utils/platforms';
 
 export default defineContentScript({
   matches: ['<all_urls>'],
@@ -384,6 +384,7 @@ export default defineContentScript({
       let best: HTMLVideoElement | null = null;
       let bestArea = Number.POSITIVE_INFINITY;
       for (const v of videos) {
+        if (shouldIgnoreVideoByPlatform(location.href, v)) continue;
         const rect = v.getBoundingClientRect();
         if (rect.width < 120 || rect.height < 80) continue;
         if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
