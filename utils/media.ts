@@ -15,7 +15,7 @@ export const DEFAULT_SETTINGS: MediaSettings = {
   onlyActiveTab: true,
   onlyActivePlayback: true,
   minSize: 0,
-  hideSegments: false,
+  hideSegments: true,
   showBadge: true,
   soundEnabled: true,
   lang: 'zh-CN',
@@ -445,6 +445,16 @@ export function classifyMedia(
   const cdExt = filenameFromCD.includes('.') ? filenameFromCD.split('.').pop()?.toLowerCase() || '' : '';
   const ext = cdExt || getUrlExtension(rawUrl);
   const customExts = new Set((settings.customExtensions || []).map((e) => e.toLowerCase().replace(/^\./, '')));
+
+  // Skip animated GIFs (including X/Twitter silent looping tweet_video MP4 GIFs)
+  if (
+    ext === 'gif' ||
+    ct === 'image/gif' ||
+    ct === 'video/gif' ||
+    /\/tweet_video\//i.test(rawUrl)
+  ) {
+    return { isMedia: false };
+  }
 
   if (ct === 'application/vnd.yt-ump' || (/\/videoplayback(?:\?|$)/i.test(rawUrl) && queryMeta.itag)) {
     const isAudio = ct.startsWith('audio/') || YT_AUDIO_ITAGS.has(queryMeta.itag);

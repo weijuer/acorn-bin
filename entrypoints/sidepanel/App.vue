@@ -259,6 +259,14 @@ function resetTabUiState() {
   focusedUrl.value = '';
   selectedIds.clear();
   expandedPreviewId.value = null;
+  m3u8ModalOpen.value = false;
+  m3u8TargetItem.value = null;
+  variantModalOpen.value = false;
+  variantTargetGroup.value = null;
+  muxModalOpen.value = false;
+  qrModalOpen.value = false;
+  posterZoomUrl.value = '';
+  posterZoomTitle.value = '';
   selectedGroupItemByKey.clear();
   previewBlobUrls.forEach((u) => URL.revokeObjectURL(u));
   previewBlobUrls.clear();
@@ -750,6 +758,7 @@ function handleWheelTabs(e: WheelEvent) {
 const onRuntimeMessage = (msg: { type?: string; tabId?: number; cleared?: boolean; focusUrl?: string; fromPage?: boolean; url?: string; error?: string; filename?: string; ext?: string; referer?: string }) => {
   if (msg.type === 'MEDIA_UPDATED' && msg.tabId === activeTabId.value) {
     if (msg.cleared) {
+      allItems.value = [];
       resetTabUiState();
       fetchMedia(false);
       return;

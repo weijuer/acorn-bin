@@ -450,8 +450,8 @@ export default defineBackground(() => {
       delete focusUrlByTab[tabId];
       updateBadge(tabId);
       schedulePersist();
-      notifySidePanel(tabId, { cleared: true });
     }
+    notifySidePanel(tabId, { cleared: true });
   });
 
   chrome.tabs.onRemoved.addListener(async (tabId) => {
