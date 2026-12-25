@@ -881,6 +881,9 @@ export default defineBackground(() => {
             break;
           }
           const normalizedUrl = normalizeMediaUrl(String(msg.url));
+          const posterStr = String(msg.poster || '');
+          const idMatch = posterStr.match(/\/(?:amplify_video_thumb|ext_tw_video_thumb)\/(\d{6,})/);
+          const posterMediaId = idMatch ? idMatch[1] : '';
           const isBlob = normalizedUrl.startsWith('blob:');
           const classified = classifyMedia(normalizedUrl, '', '', settings);
           const ext = classified.ext || 'mp4';
@@ -896,7 +899,7 @@ export default defineBackground(() => {
             size: 0,
             duration: typeof msg.duration === 'number' ? msg.duration : 0,
             resolution: String(msg.resolution || ''),
-            poster: String(msg.poster || ''),
+            poster: posterStr,
             domOrder: typeof msg.domOrder === 'number' ? msg.domOrder : undefined,
             isBlob,
             isPlaying: Boolean(msg.isPlaying),
@@ -906,8 +909,21 @@ export default defineBackground(() => {
             source: 'scan',
             timestamp: Date.now()
           });
-          focusUrlByTab[tid] = normalizedUrl;
-          notifySidePanel(tid, { focusUrl: normalizedUrl, fromPage: true });
+          // Backfill poster onto any matching real stream so it gets highlighted instead of a hidden blob duplicate
+          const list = mediaByTab[tid] || [];
+          const realMatch = list.find(
+            (x) =>
+              !x.isBlob &&
+              ((posterMediaId && x.url.includes(posterMediaId)) ||
+                (posterStr && x.poster === posterStr))
+          );
+          if (realMatch) {
+            if (posterStr && !realMatch.poster) realMatch.poster = posterStr;
+            schedulePersist();
+          }
+          const focusTarget = realMatch ? realMatch.url : normalizedUrl;
+          focusUrlByTab[tid] = focusTarget;
+          notifySidePanel(tid, { focusUrl: focusTarget, fromPage: true });
           sendResponse({ ok: true });
           break;
         }
@@ -925,7 +941,12 @@ export default defineBackground(() => {
           const idMatch = targetPoster.match(/\/(?:amplify_video_thumb|ext_tw_video_thumb)\/(\d{6,})/);
           const posterMediaId = idMatch ? idMatch[1] : '';
 
+          // Prefer visible real streams (!isBlob) over blob entries that may be hidden by deduplication
           let matched =
+            (posterMediaId ? list.find((x) => !x.isBlob && x.url.includes(posterMediaId)) : undefined) ||
+            (targetPoster ? list.find((x) => !x.isBlob && x.poster === targetPoster) : undefined) ||
+            (targetUrl ? list.find((x) => !x.isBlob && x.url === targetUrl) : undefined) ||
+            (videoIndex >= 0 ? list.find((x) => !x.isBlob && x.domOrder === videoIndex) : undefined) ||
             (targetUrl ? list.find((x) => x.url === targetUrl) : undefined) ||
             (targetPoster ? list.find((x) => x.poster === targetPoster) : undefined) ||
             (posterMediaId ? list.find((x) => x.url.includes(posterMediaId)) : undefined) ||
