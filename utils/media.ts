@@ -208,24 +208,54 @@ export function buildCurlCommand(url: string, referer = '', filename = ''): stri
  * Always prefers the real `http(s)` stream over the `blob:` fallback.
  */
 export function deduplicateBlobAgainstRealStreams<
-  T extends Pick<MediaItem, 'url' | 'isBlob' | 'category' | 'poster' | 'resolution' | 'duration' | 'size'>
+  T extends Pick<MediaItem, 'url' | 'isBlob' | 'category' | 'poster' | 'resolution' | 'duration' | 'size'> & {
+    referer?: string;
+    domOrder?: number;
+  }
 >(items: T[], hideSegments = false): T[] {
   const realPosters = new Set<string>();
+  const realIgStreams: T[] = [];
   const filtered: T[] = [];
   for (const item of items) {
     if (item.category === 'segment' && item.size > 0 && item.size < 4096) continue;
     if (hideSegments && item.category === 'segment') continue;
     const isBlob = Boolean(item.isBlob || item.url?.startsWith('blob:'));
-    if (!isBlob && item.poster && (item.category === 'video' || item.category === 'stream')) {
-      realPosters.add(hashString(item.poster));
+    if (!isBlob && (item.category === 'video' || item.category === 'stream')) {
+      if (item.poster) realPosters.add(hashString(item.poster));
+      if (/(?:cdninstagram\.com|fbcdn\.net)/i.test(item.url || '')) {
+        realIgStreams.push(item);
+      }
     }
     filtered.push(item);
   }
-  if (realPosters.size === 0) return filtered;
+  if (realPosters.size === 0 && realIgStreams.length === 0) return filtered;
   return filtered.filter((item) => {
     const isBlob = Boolean(item.isBlob || item.url?.startsWith('blob:'));
-    if (!isBlob || !item.poster) return true;
-    return !realPosters.has(hashString(item.poster));
+    if (!isBlob) return true;
+    if (item.poster && realPosters.has(hashString(item.poster))) return false;
+    if (
+      realIgStreams.length > 0 &&
+      (item.category === 'video' || item.category === 'stream') &&
+      /instagram\.com/i.test(`${item.url || ''} ${item.referer || ''}`)
+    ) {
+      const matchedReal = realIgStreams.some((r) => {
+        if (typeof item.domOrder === 'number' && typeof r.domOrder === 'number' && item.domOrder === r.domOrder) {
+          return true;
+        }
+        if (
+          typeof item.duration === 'number' &&
+          item.duration > 0 &&
+          typeof r.duration === 'number' &&
+          r.duration > 0 &&
+          Math.abs(item.duration - r.duration) <= 1.0
+        ) {
+          return true;
+        }
+        return false;
+      });
+      if (matchedReal) return false;
+    }
+    return true;
   });
 }
 
@@ -534,6 +564,119 @@ export function formatDuration(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+/**
+ * Parses duration (seconds) from MP4/fMP4 header bytes by reading `moov/mvhd`,
+ * `moov/mvex/mehd`, `moov/trak/mdia/mdhd`, and top-level DASH `sidx` boxes.
+ */
+export function parseMp4Duration(bytes: Uint8Array): number {
+  if (!bytes || bytes.length < 16) return 0;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+  const readType = (offset: number): string =>
+    String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+
+  const readU64 = (offset: number): number => {
+    const hi = view.getUint32(offset, false);
+    const lo = view.getUint32(offset + 4, false);
+    return hi * 4294967296 + lo;
+  };
+
+  let timescale = 0;
+  let mvhdDuration = 0;
+  let mehdDuration = 0;
+  let mdhdBestSec = 0;
+  let sidxSec = 0;
+
+  const walk = (start: number, end: number, depth: number) => {
+    if (depth > 5) return;
+    let pos = start;
+    while (pos + 8 <= end) {
+      let boxSize = view.getUint32(pos, false);
+      const type = readType(pos + 4);
+      let headerSize = 8;
+      if (boxSize === 1) {
+        if (pos + 16 > end) break;
+        boxSize = readU64(pos + 8);
+        headerSize = 16;
+      } else if (boxSize === 0) {
+        boxSize = end - pos;
+      }
+      if (boxSize < headerSize) break;
+      const boxEnd = Math.min(end, pos + boxSize);
+      const payload = pos + headerSize;
+
+      if (type === 'moov' || type === 'mvex' || type === 'trak' || type === 'mdia') {
+        walk(payload, boxEnd, depth + 1);
+      } else if (type === 'mvhd' && payload + 20 <= boxEnd) {
+        const version = bytes[payload];
+        if (version === 0 && payload + 20 <= boxEnd) {
+          timescale = view.getUint32(payload + 12, false);
+          mvhdDuration = view.getUint32(payload + 16, false);
+        } else if (version === 1 && payload + 32 <= boxEnd) {
+          timescale = view.getUint32(payload + 20, false);
+          mvhdDuration = readU64(payload + 24);
+        }
+      } else if (type === 'mehd' && payload + 8 <= boxEnd) {
+        const version = bytes[payload];
+        if (version === 0 && payload + 8 <= boxEnd) {
+          mehdDuration = view.getUint32(payload + 4, false);
+        } else if (version === 1 && payload + 12 <= boxEnd) {
+          mehdDuration = readU64(payload + 4);
+        }
+      } else if (type === 'mdhd' && payload + 20 <= boxEnd) {
+        const version = bytes[payload];
+        let ts = 0;
+        let dur = 0;
+        if (version === 0 && payload + 20 <= boxEnd) {
+          ts = view.getUint32(payload + 12, false);
+          dur = view.getUint32(payload + 16, false);
+        } else if (version === 1 && payload + 32 <= boxEnd) {
+          ts = view.getUint32(payload + 20, false);
+          dur = readU64(payload + 24);
+        }
+        if (ts > 0 && dur > 0 && dur < 0xffffffffffff) {
+          const s = dur / ts;
+          if (Number.isFinite(s) && s > mdhdBestSec && s < 86400) mdhdBestSec = s;
+        }
+      } else if (type === 'sidx' && payload + 24 <= boxEnd) {
+        const version = bytes[payload];
+        const ts = view.getUint32(payload + 8, false);
+        const refCountOffset = version === 0 ? payload + 22 : payload + 30;
+        const entriesOffset = refCountOffset + 2;
+        if (ts > 0 && entriesOffset <= boxEnd) {
+          const refCount = view.getUint16(refCountOffset, false);
+          let sumDur = 0;
+          let parsedCount = 0;
+          for (let i = 0; i < refCount; i++) {
+            const ePos = entriesOffset + i * 12;
+            if (ePos + 8 > boxEnd) break;
+            sumDur += view.getUint32(ePos + 4, false);
+            parsedCount++;
+          }
+          if (parsedCount > 0 && sumDur > 0) {
+            const s = sumDur / ts;
+            if (Number.isFinite(s) && s > sidxSec && s < 86400) sidxSec = s;
+          }
+        }
+      }
+
+      pos = boxEnd;
+    }
+  };
+
+  walk(0, bytes.length, 0);
+  if (timescale > 0) {
+    const rawDur = mvhdDuration > 0 ? mvhdDuration : mehdDuration;
+    if (rawDur > 0 && rawDur < 0xffffffffffff) {
+      const sec = rawDur / timescale;
+      if (Number.isFinite(sec) && sec > 0 && sec < 86400) return sec;
+    }
+  }
+  if (mdhdBestSec > 0) return mdhdBestSec;
+  if (sidxSec > 0) return sidxSec;
+  return 0;
+}
+
 export function extractResolutionFromUrl(url: string): string {
   if (!url) return '';
   const m = url.match(/(?:\/|_|-)(\d{3,4}x\d{3,4}|\d{3,4}p)(?:\/|_|-|\.)/i);
@@ -582,7 +725,10 @@ export function getBlobDuplicateKey(
 ): string {
   if (!item || !(item.isBlob || item.url?.startsWith('blob:'))) return '';
   if (!item.poster) return '';
-  const durBucket = item.duration && item.duration > 0 ? Math.round(item.duration) : 0;
+  if (/^https?:\/\//i.test(item.poster)) {
+    return `blob-asset:${hashString(item.poster)}`;
+  }
+  const durBucket = item.duration && item.duration > 0 ? Math.round(item.duration / 2) : 0;
   const res = (item.resolution || '').toLowerCase();
   return `blob-asset:${hashString(item.poster)}:${res}:${durBucket}`;
 }

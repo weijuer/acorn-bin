@@ -7,6 +7,7 @@ import {
   extractFilename,
   extractQueryMediaMeta,
   getBlobDuplicateKey,
+  getMediaGroupKey,
   isHostIgnored,
   normalizeMediaUrl,
   sanitizeFilename
@@ -276,21 +277,29 @@ export default defineBackground(() => {
     refreshActiveTabId();
   });
 
+  function safeI18n(key: string, fallback: string): string {
+    try {
+      return chrome?.i18n?.getMessage?.(key) || fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
   function setupContextMenus() {
     chrome.contextMenus.removeAll(() => {
       chrome.contextMenus.create({
         id: 'scan-page-media',
-        title: chrome.i18n.getMessage('ctxScanPlaying') || '嗅探当前活跃播放音视频',
+        title: safeI18n('ctxScanPlaying', '嗅探当前活跃播放音视频'),
         contexts: ['page', 'frame', 'selection', 'video', 'audio']
       });
       chrome.contextMenus.create({
         id: 'sniff-media-element',
-        title: chrome.i18n.getMessage('ctxAddMedia') || '添加此音视频到嗅探列表',
+        title: safeI18n('ctxAddMedia', '添加此音视频到嗅探列表'),
         contexts: ['video', 'audio']
       });
       chrome.contextMenus.create({
         id: 'sniff-link-media',
-        title: chrome.i18n.getMessage('ctxAddLink') || '作为音视频链接嗅探',
+        title: safeI18n('ctxAddLink', '作为音视频链接嗅探'),
         contexts: ['link']
       });
     });
@@ -615,9 +624,11 @@ export default defineBackground(() => {
       switch (msg.type) {
         case 'GET_MEDIA': {
           const tid = Number(msg.tabId ?? currentActiveTabId);
+          const focusUrl = focusUrlByTab[tid] || '';
+          if (focusUrl) delete focusUrlByTab[tid];
           sendResponse({
             items: mediaByTab[tid] || [],
-            focusUrl: focusUrlByTab[tid] || ''
+            focusUrl
           });
           break;
         }
@@ -627,6 +638,131 @@ export default defineBackground(() => {
           currentActiveTabId = tid;
           const res = await scanTabMedia(tid);
           sendResponse(res);
+          break;
+        }
+
+        case 'SCAN_TAB_IMAGES': {
+          const tid = Number(msg.tabId ?? currentActiveTabId);
+          let tabInfo: chrome.tabs.Tab;
+          try {
+            tabInfo = await chrome.tabs.get(tid);
+          } catch {
+            sendResponse({ ok: false, images: [], error: '无法访问当前标签页' });
+            break;
+          }
+          if (
+            !tabInfo.url ||
+            tabInfo.url.startsWith('chrome://') ||
+            tabInfo.url.startsWith('edge://') ||
+            tabInfo.url.startsWith('about:')
+          ) {
+            sendResponse({ ok: false, images: [], error: '浏览器内置页面不支持扫描图片' });
+            break;
+          }
+          try {
+            const results = await chrome.scripting.executeScript({
+              target: { tabId: tid, allFrames: false },
+              func: () => {
+                interface ScannedImage {
+                  url: string;
+                  width: number;
+                  height: number;
+                  alt: string;
+                  ext: string;
+                }
+                const out: ScannedImage[] = [];
+                const seen = new Set<string>();
+
+                const resolveAbs = (raw: string): string => {
+                  if (!raw) return '';
+                  try {
+                    return new URL(raw, location.href).href;
+                  } catch {
+                    return '';
+                  }
+                };
+
+                const guessExt = (url: string): string => {
+                  const m = url.split(/[?#]/)[0].match(/\.(jpg|jpeg|png|webp|avif|gif|bmp)$/i);
+                  if (m) return m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
+                  return 'jpg';
+                };
+
+                const pickBestSrcset = (srcset: string): string => {
+                  if (!srcset) return '';
+                  let bestUrl = '';
+                  let bestScore = -1;
+                  for (const part of srcset.split(',')) {
+                    const seg = part.trim().split(/\s+/);
+                    const u = seg[0];
+                    if (!u) continue;
+                    const desc = seg[1] || '';
+                    let score = 0;
+                    if (desc.endsWith('w')) score = parseInt(desc, 10) || 0;
+                    else if (desc.endsWith('x')) score = (parseFloat(desc) || 1) * 1000;
+                    if (score >= bestScore) {
+                      bestScore = score;
+                      bestUrl = u;
+                    }
+                  }
+                  return bestUrl;
+                };
+
+                const add = (rawUrl: string, width: number, height: number, alt = '') => {
+                  const abs = resolveAbs(rawUrl);
+                  if (!abs || (!abs.startsWith('http://') && !abs.startsWith('https://'))) return;
+                  if (seen.has(abs)) return;
+                  seen.add(abs);
+                  out.push({
+                    url: abs,
+                    width: Math.max(0, Math.round(width || 0)),
+                    height: Math.max(0, Math.round(height || 0)),
+                    alt: (alt || '').trim().slice(0, 60),
+                    ext: guessExt(abs)
+                  });
+                };
+
+                document.querySelectorAll('img').forEach((img) => {
+                  const bestSrcset = pickBestSrcset(img.getAttribute('srcset') || '');
+                  const src = bestSrcset || img.currentSrc || img.src || '';
+                  const w = img.naturalWidth || img.width || 0;
+                  const h = img.naturalHeight || img.height || 0;
+                  add(src, w, h, img.alt || '');
+                });
+
+                document.querySelectorAll('picture source[srcset]').forEach((srcEl) => {
+                  const best = pickBestSrcset(srcEl.getAttribute('srcset') || '');
+                  if (best) add(best, 0, 0, '');
+                });
+
+                document
+                  .querySelectorAll('meta[property="og:image"], meta[property="og:image:url"], meta[name="twitter:image"]')
+                  .forEach((meta) => {
+                    const content = meta.getAttribute('content') || '';
+                    if (content) add(content, 0, 0, 'OG Image');
+                  });
+
+                const els = document.querySelectorAll('div, section, article, figure, a, span');
+                let bgChecked = 0;
+                for (const el of els) {
+                  if (++bgChecked > 400) break;
+                  const bg = getComputedStyle(el).backgroundImage;
+                  if (!bg || bg === 'none' || !bg.includes('url(')) continue;
+                  const m = bg.match(/url\((["']?)(.*?)\1\)/);
+                  if (m && m[2] && !m[2].startsWith('data:')) {
+                    const r = el.getBoundingClientRect();
+                    add(m[2], r.width, r.height, '');
+                  }
+                }
+
+                return out;
+              }
+            });
+            const images = Array.isArray(results?.[0]?.result) ? results[0].result : [];
+            sendResponse({ ok: true, images, referer: tabInfo.url || '' });
+          } catch (err) {
+            sendResponse({ ok: false, images: [], error: err instanceof Error ? err.message : '扫描图片失败' });
+          }
           break;
         }
 
@@ -796,7 +932,7 @@ export default defineBackground(() => {
         }
 
         case 'UPDATE_MEDIA_META': {
-          const tid = sender?.tab?.id;
+          const tid = sender?.tab?.id ?? (typeof msg.tabId === 'number' ? msg.tabId : undefined);
           if (!tid || !msg.url) {
             sendResponse({ ok: false });
             break;
@@ -832,6 +968,10 @@ export default defineBackground(() => {
             }
             if (typeof msg.duration === 'number' && msg.duration > 0 && !t.duration) {
               t.duration = msg.duration;
+              changed = true;
+            }
+            if (typeof msg.size === 'number' && msg.size > 0 && (!t.size || msg.size > t.size)) {
+              t.size = msg.size;
               changed = true;
             }
             if (
@@ -926,6 +1066,7 @@ export default defineBackground(() => {
           break;
         }
 
+        case 'PIN_FROM_PAGE':
         case 'FOCUS_FROM_PAGE': {
           const tid = sender?.tab?.id;
           if (!tid) {
@@ -935,27 +1076,58 @@ export default defineBackground(() => {
           const list = mediaByTab[tid] || [];
           const targetUrl = String(msg.url || '');
           const targetPoster = String(msg.poster || '');
+          const targetDuration = typeof msg.duration === 'number' ? msg.duration : 0;
           const videoIndex = typeof msg.videoIndex === 'number' ? msg.videoIndex : -1;
           const posterMediaId = extractPosterMediaId(targetPoster);
 
-          // Prefer visible real streams (!isBlob) over blob entries that may be hidden by deduplication
+          const realItems = list.filter((x) => !x.isBlob && (x.category === 'video' || x.category === 'stream'));
+
+          // Match strictly by exact correlation signals (never guess by unrelated array index after SPA navigation)
           let matched =
-            (posterMediaId ? list.find((x) => !x.isBlob && x.url.includes(posterMediaId)) : undefined) ||
-            (targetPoster ? list.find((x) => !x.isBlob && x.poster === targetPoster) : undefined) ||
-            (targetUrl ? list.find((x) => !x.isBlob && x.url === targetUrl) : undefined) ||
-            (videoIndex >= 0 ? list.find((x) => !x.isBlob && x.domOrder === videoIndex) : undefined) ||
-            (targetUrl ? list.find((x) => x.url === targetUrl) : undefined) ||
-            (targetPoster ? list.find((x) => x.poster === targetPoster) : undefined) ||
-            (posterMediaId ? list.find((x) => x.url.includes(posterMediaId)) : undefined) ||
-            (videoIndex >= 0 ? list.find((x) => x.domOrder === videoIndex) : undefined);
+            (posterMediaId ? realItems.find((x) => x.url.includes(posterMediaId)) : undefined) ||
+            (targetPoster ? realItems.find((x) => x.poster === targetPoster) : undefined) ||
+            (targetUrl ? realItems.find((x) => x.url === targetUrl) : undefined) ||
+            (videoIndex >= 0 ? realItems.find((x) => typeof x.domOrder === 'number' && x.domOrder === videoIndex) : undefined) ||
+            (targetDuration > 0
+              ? realItems.find((x) => typeof x.duration === 'number' && x.duration > 0 && Math.abs(x.duration - targetDuration) <= 1.0)
+              : undefined);
+
+          // Fall back to exact match on all items (including visible blob items)
+          if (!matched) {
+            matched =
+              (targetUrl ? list.find((x) => x.url === targetUrl) : undefined) ||
+              (targetPoster ? list.find((x) => x.poster === targetPoster) : undefined) ||
+              (posterMediaId ? list.find((x) => x.url.includes(posterMediaId)) : undefined) ||
+              (videoIndex >= 0 ? list.find((x) => typeof x.domOrder === 'number' && x.domOrder === videoIndex) : undefined);
+          }
 
           if (!matched) {
             sendResponse({ ok: false });
             break;
           }
-          focusUrlByTab[tid] = matched.url;
-          notifySidePanel(tid, { focusUrl: matched.url, fromPage: true });
-          sendResponse({ ok: true, url: matched.url });
+
+          if (msg.type === 'PIN_FROM_PAGE') {
+            const groupKey = getMediaGroupKey(matched);
+            const stored = await chrome.storage.local.get('pinnedMediaKeys');
+            const pinnedSet = new Set<string>(Array.isArray(stored.pinnedMediaKeys) ? stored.pinnedMediaKeys : []);
+            let pinned = false;
+            if (pinnedSet.has(groupKey)) {
+              pinnedSet.delete(groupKey);
+            } else {
+              pinnedSet.add(groupKey);
+              pinned = true;
+            }
+            const nextKeys = Array.from(pinnedSet);
+            await chrome.storage.local.set({ pinnedMediaKeys: nextKeys });
+            chrome.runtime
+              .sendMessage({ type: 'PINNED_UPDATED', tabId: tid, pinnedKeys: nextKeys, pinned, fromPage: true })
+              .catch(() => {});
+            sendResponse({ ok: true, pinned, groupKey });
+          } else {
+            focusUrlByTab[tid] = matched.url;
+            notifySidePanel(tid, { focusUrl: matched.url, fromPage: true });
+            sendResponse({ ok: true, url: matched.url });
+          }
           break;
         }
 
@@ -968,9 +1140,10 @@ export default defineBackground(() => {
                 String(msg.url || ''),
                 String(msg.poster || ''),
                 String(msg.label || '#1'),
-                Number(msg.fallbackIndex ?? -1)
+                Number(msg.fallbackIndex ?? -1),
+                Number(msg.duration ?? 0)
               ],
-              func: (targetUrl: string, targetPoster: string, label: string, fallbackIndex: number) => {
+              func: (targetUrl: string, targetPoster: string, label: string, fallbackIndex: number, targetDuration: number) => {
                 const els = Array.from(document.querySelectorAll<HTMLMediaElement>('video, audio'));
                 if (els.length === 0) return { ok: false };
 
@@ -993,7 +1166,12 @@ export default defineBackground(() => {
                     return Boolean(article && article.innerHTML.includes(mediaId));
                   });
                 }
-                if (!matched && fallbackIndex >= 0) {
+                if (!matched && targetDuration > 0) {
+                  matched = els.find(
+                    (el) => Number.isFinite(el.duration) && el.duration > 0 && Math.abs(el.duration - targetDuration) <= 1.0
+                  );
+                }
+                if (!matched && fallbackIndex >= 0 && targetDuration <= 0) {
                   const videos = els.filter((el) => el.tagName === 'VIDEO');
                   matched = videos[fallbackIndex];
                 }

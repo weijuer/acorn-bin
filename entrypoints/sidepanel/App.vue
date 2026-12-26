@@ -10,6 +10,7 @@ import {
   formatBytes,
   getMediaGroupKey,
   isHostIgnored,
+  parseMp4Duration,
   sanitizeFilename
 } from '../../utils/media';
 import { buildMp4FromTracks, isIsoBmff, muxVideoAndAudioBuffers, parseIsoBmffTracks } from '../../utils/muxer';
@@ -23,6 +24,7 @@ import {
 import { vttToSrt } from '../../utils/subtitle';
 import type { AppTheme, MediaGroup, MediaItem, MediaSettings } from '../../utils/types';
 import HistoryModal from './components/HistoryModal.vue';
+import ImageExportModal from './components/ImageExportModal.vue';
 import M3u8Modal from './components/M3u8Modal.vue';
 import MediaCard from './components/MediaCard.vue';
 import MuxModal from './components/MuxModal.vue';
@@ -47,6 +49,7 @@ const categoryFilter = ref<CategoryFilter>('all');
 const searchQuery = ref('');
 const sortOrder = ref<'asc' | 'desc'>('asc');
 const focusedUrl = ref('');
+const pinnedKeys = ref<Set<string>>(new Set());
 const settings = ref<MediaSettings>({ ...DEFAULT_SETTINGS });
 const allItems = ref<MediaItem[]>([]);
 const selectedIds = reactive(new Set<string>());
@@ -59,6 +62,58 @@ const previewPartialIds = reactive(new Set<string>());
 const subtitleTexts = reactive(new Map<string, string>());
 const groupAudioUriCache = new Map<string, string>();
 const sizeProbedUrls = new Set<string>();
+const durationProbedUrls = new Set<string>();
+
+async function probeInstagramMediaMeta(items: MediaItem[]) {
+  if (activeTabId.value === null) return;
+  const tabId = activeTabId.value;
+  const candidates = items
+    .filter(
+      (i) =>
+        !i.isBlob &&
+        i.category === 'video' &&
+        !i.duration &&
+        i.url.startsWith('http') &&
+        /(?:cdninstagram\.com|fbcdn\.net)/i.test(i.url) &&
+        !durationProbedUrls.has(i.url)
+    )
+    .slice(0, 12);
+
+  for (const item of candidates) {
+    durationProbedUrls.add(item.url);
+    try {
+      await ensureRefererRule(item.url, item.referer);
+      const res = await fetch(item.url, {
+        headers: { Range: 'bytes=0-131071' },
+        credentials: 'include'
+      });
+      if (!res.ok) continue;
+      const contentRange = res.headers.get('content-range') || '';
+      const totalMatch = contentRange.match(/\/(\d+)$/);
+      const totalSize = totalMatch ? parseInt(totalMatch[1], 10) : 0;
+      const buf = new Uint8Array(await res.arrayBuffer());
+      const duration = parseMp4Duration(buf);
+      if (duration > 0 || totalSize > 0) {
+        const live = allItems.value.find((x) => x.url === item.url);
+        if (live) {
+          if (duration > 0 && !live.duration) live.duration = duration;
+          if (totalSize > 0 && !live.size) live.size = totalSize;
+        }
+        chrome.runtime
+          .sendMessage({
+            type: 'UPDATE_MEDIA_META',
+            tabId,
+            url: item.url,
+            duration: duration > 0 ? duration : undefined,
+            size: totalSize > 0 ? totalSize : undefined
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // ignore range probe failures
+    }
+  }
+}
 
 async function probeMissingSizes(items: MediaItem[]) {
   const candidates = items
@@ -83,8 +138,16 @@ async function probeMissingSizes(items: MediaItem[]) {
 const scanning = ref(false);
 const toastMsg = ref('');
 const toastVisible = ref(false);
+const muxProgress = reactive({
+  active: false,
+  videoId: '',
+  pct: 0,
+  text: ''
+});
+let muxProgressResetTimer: ReturnType<typeof setTimeout> | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let mediaUpdateTimer: ReturnType<typeof setTimeout> | null = null;
+let focusTimer: ReturnType<typeof setTimeout> | null = null;
 
 // Modals state
 const m3u8ModalOpen = ref(false);
@@ -98,6 +161,7 @@ const qrTargetUrl = ref('');
 const qrTargetTitle = ref('');
 const historyModalOpen = ref(false);
 const historyItems = ref<MediaItem[]>([]);
+const imageExportModalOpen = ref(false);
 const variantModalOpen = ref(false);
 const variantTargetGroup = ref<MediaGroup | null>(null);
 const posterZoomUrl = ref('');
@@ -179,16 +243,44 @@ async function ensureRefererRule(url: string, referer: string) {
   await chrome.runtime.sendMessage({ type: 'SET_REFERER_RULE', url, referer }).catch(() => {});
 }
 
-const { counts, filteredItems, groups, getPairedAudioUrl } = useMediaGrouping({
+const { counts, pinnedCount, filteredItems, groups, getPairedAudioUrl } = useMediaGrouping({
   allItems,
   settings,
   categoryFilter,
   searchQuery,
   sortOrder,
-  focusedUrl,
+  pinnedKeys,
   selectedGroupItemByKey,
   previewAudioBlobUrls
 });
+
+async function loadPinnedKeys() {
+  try {
+    const res = await chrome.storage.local.get('pinnedMediaKeys');
+    if (Array.isArray(res.pinnedMediaKeys)) {
+      pinnedKeys.value = new Set(res.pinnedMediaKeys as string[]);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function handleTogglePin(groupKey: string) {
+  playTapSound();
+  const next = new Set(pinnedKeys.value);
+  let pinned = false;
+  if (next.has(groupKey)) {
+    next.delete(groupKey);
+    showToast(t('unpinnedToast'));
+  } else {
+    next.add(groupKey);
+    pinned = true;
+    showToast(t('pinnedToast'));
+  }
+  pinnedKeys.value = next;
+  chrome.storage.local.set({ pinnedMediaKeys: Array.from(next) }).catch(() => {});
+  void pinned;
+}
 
 const selectedList = computed(() => filteredItems.value.filter((i) => selectedIds.has(i.id)));
 const canBatchMux = computed(
@@ -236,7 +328,46 @@ async function loadSettings() {
   }
 }
 
-async function fetchMedia(playSoundOnNew = false) {
+function activateFocusHighlight(url: string) {
+  if (focusTimer) clearTimeout(focusTimer);
+  focusedUrl.value = url;
+  focusTimer = setTimeout(() => {
+    if (focusedUrl.value === url) focusedUrl.value = '';
+    focusTimer = null;
+  }, 3200);
+}
+
+function waitAnimationFrame(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+async function scrollToFocusedItem(targetUrl: string) {
+  if (!targetUrl) return;
+  await nextTick();
+  await waitAnimationFrame();
+  let container = mediaListRef.value;
+  let target = container?.querySelector<HTMLElement>('[data-focused="true"]');
+  if (
+    !target &&
+    allItems.value.some((x) => x.url === targetUrl) &&
+    (categoryFilter.value !== 'all' || searchQuery.value.trim())
+  ) {
+    categoryFilter.value = 'all';
+    searchQuery.value = '';
+    await nextTick();
+    await waitAnimationFrame();
+    container = mediaListRef.value;
+    target = container?.querySelector<HTMLElement>('[data-focused="true"]');
+  }
+  if (container && target) {
+    const cRect = container.getBoundingClientRect();
+    const eRect = target.getBoundingClientRect();
+    const nextTop = container.scrollTop + (eRect.top - cRect.top) - (cRect.height - eRect.height) / 2;
+    container.scrollTo({ top: Math.max(0, nextTop), behavior: 'smooth' });
+  }
+}
+
+async function fetchMedia(playSoundOnNew = false, explicitFocusUrl = '') {
   if (activeTabId.value === null) {
     allItems.value = [];
     return;
@@ -244,19 +375,25 @@ async function fetchMedia(playSoundOnNew = false) {
   const prevLen = allItems.value.length;
   const res = await chrome.runtime.sendMessage({ type: 'GET_MEDIA', tabId: activeTabId.value });
   allItems.value = (res?.items || []).slice();
-  if (res?.focusUrl) focusedUrl.value = res.focusUrl;
+  const focusTarget = (res?.focusUrl || explicitFocusUrl || '').trim();
+  if (focusTarget) {
+    activateFocusHighlight(focusTarget);
+  }
   if (playSoundOnNew && allItems.value.length > prevLen) {
     playSniffSound();
   }
   void probeMissingSizes(allItems.value);
-  if (focusedUrl.value) {
-    await nextTick();
-    const target = mediaListRef.value?.querySelector('[data-focused="true"]');
-    target?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  void probeInstagramMediaMeta(allItems.value);
+  if (focusTarget) {
+    await scrollToFocusedItem(focusTarget);
   }
 }
 
 function resetTabUiState() {
+  if (focusTimer) {
+    clearTimeout(focusTimer);
+    focusTimer = null;
+  }
   focusedUrl.value = '';
   selectedIds.clear();
   expandedPreviewId.value = null;
@@ -278,6 +415,7 @@ function resetTabUiState() {
   subtitleTexts.clear();
   groupAudioUriCache.clear();
   sizeProbedUrls.clear();
+  durationProbedUrls.clear();
 }
 
 async function toggleSniff() {
@@ -421,6 +559,7 @@ async function handleLocateMedia(item: MediaItem, groupIndex: number) {
     tabId: activeTabId.value,
     url: item.url,
     poster: item.poster || '',
+    duration: item.duration || 0,
     label,
     fallbackIndex: groupIndex
   });
@@ -615,12 +754,58 @@ async function fetchAndSave(item: MediaItem) {
   }
 }
 
+async function readArrayBufferWithProgress(
+  resp: Response,
+  onProgress: (loaded: number, total: number) => void
+): Promise<ArrayBuffer> {
+  const total = parseInt(resp.headers.get('content-length') || '0', 10) || 0;
+  if (!resp.body) {
+    const buf = await resp.arrayBuffer();
+    onProgress(buf.byteLength, buf.byteLength);
+    return buf;
+  }
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  let lastNotify = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      loaded += value.byteLength;
+      const now = Date.now();
+      if (now - lastNotify >= 80) {
+        lastNotify = now;
+        onProgress(loaded, total);
+      }
+    }
+  }
+  onProgress(loaded, total || loaded);
+  const merged = new Uint8Array(loaded);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return merged.buffer;
+}
+
 async function handleMuxPairDownload(
   videoItem: MediaItem,
   audioUrl: string,
   options?: { transcodeToH264?: boolean }
 ) {
+  if (muxProgressResetTimer) {
+    clearTimeout(muxProgressResetTimer);
+    muxProgressResetTimer = null;
+  }
+  muxProgress.active = true;
+  muxProgress.videoId = videoItem.id;
+  muxProgress.pct = 2;
+  muxProgress.text = t('mseMuxingToast');
   showToast(t('mseMuxingToast'));
+
   try {
     await Promise.all([
       ensureRefererRule(videoItem.url, videoItem.referer),
@@ -640,23 +825,82 @@ async function handleMuxPairDownload(
     if (aCt.includes('text/html') || aCt.includes('application/json')) {
       throw new Error(t('invalidMediaResponse', { ct: aCt.split(';')[0] }));
     }
-    const [vBuf, aBuf] = await Promise.all([vResp.arrayBuffer(), aResp.arrayBuffer()]);
+
+    let vLoaded = 0;
+    let vTotal = parseInt(vResp.headers.get('content-length') || '0', 10) || 0;
+    let aLoaded = 0;
+    let aTotal = parseInt(aResp.headers.get('content-length') || '0', 10) || 0;
+    const updateDownloadProgress = () => {
+      const doneBytes = vLoaded + aLoaded;
+      const totalBytes = vTotal + aTotal;
+      if (totalBytes > 0) {
+        const ratio = Math.min(1, doneBytes / totalBytes);
+        muxProgress.pct = Math.max(3, Math.round(ratio * 70));
+        muxProgress.text = t('fetchingProgressPct', {
+          pct: Math.round(ratio * 100),
+          done: formatBytes(doneBytes),
+          total: formatBytes(totalBytes)
+        });
+      } else {
+        muxProgress.pct = Math.min(68, Math.max(5, muxProgress.pct + 1));
+        muxProgress.text = t('fetchingProgressBytes', { done: formatBytes(doneBytes) });
+      }
+    };
+
+    const [vBuf, aBuf] = await Promise.all([
+      readArrayBufferWithProgress(vResp, (l, tot) => {
+        vLoaded = l;
+        if (tot > 0) vTotal = tot;
+        updateDownloadProgress();
+      }),
+      readArrayBufferWithProgress(aResp, (l, tot) => {
+        aLoaded = l;
+        if (tot > 0) aTotal = tot;
+        updateDownloadProgress();
+      })
+    ]);
+
+    muxProgress.pct = 74;
+    muxProgress.text = t('mseMuxingToast');
+
     const wantH264 = options?.transcodeToH264 ?? Boolean(settings.value.transcodeToH264);
     const muxed = await muxVideoAndAudioBuffers(
       vBuf,
       aBuf,
-      (st) => showToast(st),
+      (st) => {
+        const pctMatch = st.match(/(\d{1,3})\s*%/);
+        if (pctMatch) {
+          const inner = Math.min(100, Math.max(0, parseInt(pctMatch[1], 10)));
+          muxProgress.pct = Math.max(muxProgress.pct, 74 + Math.round((inner / 100) * 24));
+        }
+        muxProgress.text = st;
+        showToast(st);
+      },
       { transcodeToH264: wantH264 }
     );
+
     const saved = saveBlobToDisk(muxed, resolveDownloadFilename(videoItem, 'mp4'), 'mp4');
-    playSuccessSound();
+    muxProgress.pct = 100;
     const codec = extractCodecHint(videoItem);
-    showToast(
+    const doneMsg =
       codec === 'VP9' || codec === 'AV1'
         ? t('codecHintToast', { name: saved, codec })
-        : t('savedFileToast', { name: saved })
-    );
+        : t('savedFileToast', { name: saved });
+    muxProgress.text = doneMsg;
+    playSuccessSound();
+    showToast(doneMsg);
+    muxProgressResetTimer = setTimeout(() => {
+      muxProgress.active = false;
+      muxProgress.videoId = '';
+      muxProgress.pct = 0;
+      muxProgress.text = '';
+      muxProgressResetTimer = null;
+    }, 1500);
   } catch (err) {
+    muxProgress.active = false;
+    muxProgress.videoId = '';
+    muxProgress.pct = 0;
+    muxProgress.text = '';
     playErrorSound();
     showToast(t('downloadFailedToast', { msg: err instanceof Error ? err.message : t('unknownError') }));
   }
@@ -783,7 +1027,27 @@ function handleWheelTabs(e: WheelEvent) {
   }
 }
 
-const onRuntimeMessage = (msg: { type?: string; tabId?: number; cleared?: boolean; focusUrl?: string; fromPage?: boolean; url?: string; error?: string; filename?: string; ext?: string; referer?: string }) => {
+const onRuntimeMessage = (msg: {
+  type?: string;
+  tabId?: number;
+  cleared?: boolean;
+  focusUrl?: string;
+  fromPage?: boolean;
+  url?: string;
+  error?: string;
+  filename?: string;
+  ext?: string;
+  referer?: string;
+  pinnedKeys?: string[];
+  pinned?: boolean;
+}) => {
+  if (msg.type === 'PINNED_UPDATED' && Array.isArray(msg.pinnedKeys)) {
+    pinnedKeys.value = new Set(msg.pinnedKeys);
+    if (msg.fromPage) {
+      showToast(msg.pinned ? t('pinnedToast') : t('unpinnedToast'));
+    }
+    return;
+  }
   if (msg.type === 'MEDIA_UPDATED' && msg.tabId === activeTabId.value) {
     if (msg.cleared) {
       allItems.value = [];
@@ -792,12 +1056,8 @@ const onRuntimeMessage = (msg: { type?: string; tabId?: number; cleared?: boolea
       return;
     }
     if (msg.focusUrl) {
-      focusedUrl.value = msg.focusUrl;
       if (msg.fromPage) showToast(t('focusedFromPageToast'));
-      fetchMedia(false);
-      setTimeout(() => {
-        if (focusedUrl.value === msg.focusUrl) focusedUrl.value = '';
-      }, 3200);
+      fetchMedia(false, msg.focusUrl);
       return;
     }
     if (mediaUpdateTimer) clearTimeout(mediaUpdateTimer);
@@ -844,7 +1104,7 @@ const onGlobalKeydown = (e: KeyboardEvent) => {
 };
 
 onMounted(async () => {
-  await loadSettings();
+  await Promise.all([loadSettings(), loadPinnedKeys()]);
   await refreshActiveTab();
   await fetchMedia(false);
   chrome.runtime.onMessage.addListener(onRuntimeMessage);
@@ -931,6 +1191,7 @@ onUnmounted(() => {
           <div id="more-menu" ref="moreMenuRef" popover="auto" class="dropdown-menu">
             <button type="button" class="dropdown-item" @click="handleTogglePip">{{ t('menuPip') }}</button>
             <button type="button" class="dropdown-item" @click="handleOpenHistory">{{ t('menuHistory') }}</button>
+            <button type="button" class="dropdown-item" @click="() => { closeMoreMenu(); playTapSound(); imageExportModalOpen = true; }">{{ t('menuExportImages') }}</button>
             <button type="button" class="dropdown-item" @click="handleExportUrls">{{ t('menuExportUrls') }}</button>
             <button v-if="activeTabHost" type="button" class="dropdown-item" @click="handleToggleIgnoreSite">
               {{ isCurrentSiteIgnored ? t('menuUnignoreSite') : t('menuIgnoreSite') }}
@@ -971,6 +1232,7 @@ onUnmounted(() => {
           <button
             v-for="tab in ([
               ['all', t('tabAll'), counts.all],
+              ['pinned', t('tabPinned'), pinnedCount],
               ['video', t('tabVideo'), counts.video],
               ['audio', t('tabAudio'), counts.audio],
               ['stream', t('tabStream'), counts.stream],
@@ -1066,6 +1328,7 @@ onUnmounted(() => {
         :selected-id="selectedGroupItemByKey.get(grp.key) || grp.items[0].id"
         :is-checked="selectedIds.has(selectedGroupItemByKey.get(grp.key) || grp.items[0].id)"
         :is-focused="Boolean(focusedUrl && grp.items.some((x) => x.url === focusedUrl))"
+        :is-pinned="pinnedKeys.has(grp.key)"
         :is-preview-open="expandedPreviewId === (selectedGroupItemByKey.get(grp.key) || grp.items[0].id)"
         :preview-blob-url="previewBlobUrls.get(selectedGroupItemByKey.get(grp.key) || grp.items[0].id)"
         :preview-hint="previewHints.get(selectedGroupItemByKey.get(grp.key) || grp.items[0].id)"
@@ -1073,6 +1336,7 @@ onUnmounted(() => {
         :subtitle-preview-text="subtitleTexts.get(selectedGroupItemByKey.get(grp.key) || grp.items[0].id)"
         :t="t"
         :on-toggle-check="(id, checked) => (checked ? selectedIds.add(id) : selectedIds.delete(id))"
+        :on-toggle-pin="() => handleTogglePin(grp.key)"
         :on-select-variant="(key, id) => selectedGroupItemByKey.set(key, id)"
         :on-toggle-preview="handleTogglePreview"
         :on-load-full-preview="(item) => loadHlsPreview(item, true)"
@@ -1082,6 +1346,7 @@ onUnmounted(() => {
         :on-open-variants="(group) => { variantTargetGroup = group; variantModalOpen = true; }"
         :on-download="handleDownloadSingle"
         :paired-audio-url="getPairedAudioUrl(grp)"
+        :mux-progress="muxProgress"
         :on-mux-pair-download="handleMuxPairDownload"
         :on-export-mse="handleExportMse"
         :on-to-srt="handleToSrt"
@@ -1114,6 +1379,7 @@ onUnmounted(() => {
       :group="variantTargetGroup"
       :paired-audio-url="variantTargetGroup ? getPairedAudioUrl(variantTargetGroup) : ''"
       :default-transcode-h264="Boolean(settings.transcodeToH264)"
+      :mux-progress="muxProgress"
       :t="t"
       :on-download="handleDownloadSingle"
       :on-mux-pair-download="handleMuxPairDownload"
@@ -1160,6 +1426,16 @@ onUnmounted(() => {
       @download="handleDownloadSingle"
       @open-m3u8="(item) => { m3u8TargetItem = item; m3u8ModalOpen = true; }"
       @open-qr="(item) => { qrTargetUrl = item.url; qrTargetTitle = item.filename || item.url; qrModalOpen = true; }"
+    />
+
+    <ImageExportModal
+      :open="imageExportModalOpen"
+      :tab-id="activeTabId"
+      :t="t"
+      :ensure-referer-rule="ensureRefererRule"
+      @close="imageExportModalOpen = false"
+      @success="(m) => { playSuccessSound(); showToast(m); }"
+      @error="(m) => { playErrorSound(); showToast(m); }"
     />
 
     <div

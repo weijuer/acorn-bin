@@ -20,7 +20,8 @@ import {
   formatDuration,
   normalizeMediaUrl,
   extractQueryMediaMeta,
-  applyFilenameTemplate
+  applyFilenameTemplate,
+  parseMp4Duration
 } from '../utils/media.ts';
 import { parseM3U8, parseTimeToSeconds, sliceSegmentsByTime } from '../utils/m3u8.ts';
 import { buildMp4FromTracks, parseIsoBmffTracks, isIsoBmff } from '../utils/muxer.ts';
@@ -368,6 +369,10 @@ test('getBlobDuplicateKey deduplicates identical blob videos with different UUID
   assert.equal(getMediaGroupKey(b1), getMediaGroupKey(b2));
   assert.notEqual(getBlobDuplicateKey(b1), getBlobDuplicateKey(bOther));
   assert.equal(getBlobDuplicateKey({ url: 'blob:https://x.com/no-poster', isBlob: true }), '');
+
+  // Same http(s) poster collapses even when duration/resolution slightly differ (e.g. 0:08 vs 0:09)
+  const bDiffDur = { ...b1, resolution: '640x360', duration: 29.1 };
+  assert.equal(getBlobDuplicateKey(b1), getBlobDuplicateKey(bDiffDur));
 });
 
 test('countMediaGroups counts distinct media subjects instead of raw variants', () => {
@@ -431,6 +436,40 @@ test('deduplicateBlobAgainstRealStreams hides blob duplicates when real stream s
   assert.equal(result.includes(blobUnique), true);
 });
 
+test('deduplicateBlobAgainstRealStreams deduplicates Instagram blob only when correlated with real stream', () => {
+  const igRealMatched = {
+    url: 'https://scontent-hkg4-1.cdninstagram.com/o1/v/t2/f2/m86/video.mp4',
+    category: 'video',
+    isBlob: false,
+    poster: '',
+    duration: 31.2,
+    referer: 'https://www.instagram.com/',
+    size: 0
+  };
+  const igBlobMatched = {
+    url: 'blob:https://www.instagram.com/1111-2222',
+    category: 'video',
+    isBlob: true,
+    poster: 'data:image/jpeg;base64,abc',
+    duration: 31.0,
+    referer: 'https://www.instagram.com/',
+    size: 0
+  };
+  const igBlobUnmatched = {
+    url: 'blob:https://www.instagram.com/5555-6666',
+    category: 'video',
+    isBlob: true,
+    poster: 'data:image/jpeg;base64,xyz',
+    duration: 12.0,
+    referer: 'https://www.instagram.com/',
+    size: 0
+  };
+  const result = deduplicateBlobAgainstRealStreams([igBlobMatched, igBlobUnmatched, igRealMatched], true);
+  assert.equal(result.includes(igBlobMatched), false);
+  assert.equal(result.includes(igRealMatched), true);
+  assert.equal(result.includes(igBlobUnmatched), true);
+});
+
 test('classifyMedia rejects TypeScript .ts source files while accepting MPEG-TS video segments', () => {
   assert.equal(classifyMedia('https://localhost:5173/src/main.ts', 'text/javascript').isMedia, false);
   assert.equal(classifyMedia('https://localhost:5173/src/app.ts', 'application/typescript').isMedia, false);
@@ -445,4 +484,52 @@ test('classifyMedia rejects GIFs and X tweet_video loops; hideSegments defaults 
   assert.equal(classifyMedia('https://example.com/funny.gif', 'image/gif').isMedia, false);
   assert.equal(classifyMedia('https://example.com/anim.mp4', 'video/gif').isMedia, false);
   assert.equal(classifyMedia('https://video.twimg.com/tweet_video/abc123.mp4', 'video/mp4').isMedia, false);
+});
+
+test('parseMp4Duration extracts duration from moov/mvhd and fMP4 moov/mvex/mehd', () => {
+  const box = (type, payload) => {
+    const out = new Uint8Array(8 + payload.length);
+    const view = new DataView(out.buffer);
+    view.setUint32(0, out.length, false);
+    for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+    out.set(payload, 8);
+    return out;
+  };
+  const concat = (...arrs) => {
+    const len = arrs.reduce((s, a) => s + a.length, 0);
+    const out = new Uint8Array(len);
+    let off = 0;
+    for (const a of arrs) {
+      out.set(a, off);
+      off += a.length;
+    }
+    return out;
+  };
+
+  // Case 1: mvhd v0 with timescale=1000, duration=31250 => 31.25s
+  const mvhdV0 = new Uint8Array(24);
+  const v0View = new DataView(mvhdV0.buffer);
+  v0View.setUint32(12, 1000, false);
+  v0View.setUint32(16, 31250, false);
+  const mp4 = box('moov', box('mvhd', mvhdV0));
+  assert.equal(parseMp4Duration(mp4), 31.25);
+
+  // Case 2: fMP4 where mvhd duration=0 and mvex/mehd carries 8400ms => 8.4s
+  const mvhdZero = new Uint8Array(24);
+  new DataView(mvhdZero.buffer).setUint32(12, 1000, false);
+  const mehdV0 = new Uint8Array(8);
+  new DataView(mehdV0.buffer).setUint32(4, 8400, false);
+  const fmp4 = box('moov', concat(box('mvhd', mvhdZero), box('mvex', box('mehd', mehdV0))));
+  assert.equal(parseMp4Duration(fmp4), 8.4);
+
+  // Case 3: DASH top-level sidx box with timescale=1000 and 2 subsegments (5000 + 4500 => 9.5s)
+  const sidxPayload = new Uint8Array(24 + 24);
+  const sView = new DataView(sidxPayload.buffer);
+  sView.setUint32(8, 1000, false); // timescale
+  sView.setUint16(22, 2, false); // reference_count
+  sView.setUint32(24 + 4, 5000, false); // subsegment 1 dur
+  sView.setUint32(36 + 4, 4500, false); // subsegment 2 dur
+  assert.equal(parseMp4Duration(box('sidx', sidxPayload)), 9.5);
+
+  assert.equal(parseMp4Duration(new Uint8Array(4)), 0);
 });

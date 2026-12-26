@@ -226,6 +226,14 @@ export default defineContentScript({
     let hideTimer: ReturnType<typeof setTimeout> | null = null;
     let hoverBar: HTMLDivElement | null = null;
 
+    function safeI18n(key: string, fallback: string): string {
+      try {
+        return chrome?.i18n?.getMessage?.(key) || fallback;
+      } catch {
+        return fallback;
+      }
+    }
+
     function createPillBtn(label: string, onClick: (e: MouseEvent) => void): HTMLButtonElement {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -265,7 +273,7 @@ export default defineContentScript({
         'pointer-events:auto;';
 
       const locateBtn = createPillBtn(
-        chrome.i18n.getMessage('reverseLocateBtn') || '↗ 定位',
+        safeI18n('reverseLocateBtn', '↗ 定位'),
         () => {
           const targetVideo = hoveredVideo || findVideoAtBar();
           if (!targetVideo) return;
@@ -276,6 +284,7 @@ export default defineContentScript({
                 type: 'FOCUS_FROM_PAGE',
                 url: meta.url,
                 poster: meta.poster,
+                duration: meta.duration || 0,
                 videoIndex: meta.domOrder ?? -1
               },
               (res) => {
@@ -293,8 +302,42 @@ export default defineContentScript({
         }
       );
 
+      const pinBtn = createPillBtn(
+        safeI18n('pagePinBtn', '📌 钉住'),
+        () => {
+          const targetVideo = hoveredVideo || findVideoAtBar();
+          if (!targetVideo) return;
+          const meta = extractVideoMeta(targetVideo);
+          try {
+            chrome.runtime.sendMessage(
+              {
+                type: 'PIN_FROM_PAGE',
+                url: meta.url,
+                poster: meta.poster,
+                duration: meta.duration || 0,
+                videoIndex: meta.domOrder ?? -1
+              },
+              (res) => {
+                void chrome.runtime.lastError;
+                const orig = pinBtn.textContent;
+                if (res?.ok) {
+                  pinBtn.textContent = res.pinned ? '✓ 已钉住' : '已取消';
+                } else {
+                  pinBtn.textContent = '未匹配';
+                }
+                setTimeout(() => {
+                  pinBtn.textContent = orig;
+                }, 900);
+              }
+            );
+          } catch {
+            // ignore
+          }
+        }
+      );
+
       const identifyBtn = createPillBtn(
-        chrome.i18n.getMessage('pageIdentifyBtn') || '◎ 识别',
+        safeI18n('pageIdentifyBtn', '◎ 识别'),
         () => {
           const targetVideo = hoveredVideo || findVideoAtBar();
           if (!targetVideo) return;
@@ -326,7 +369,7 @@ export default defineContentScript({
       );
 
       const pipBtn = createPillBtn(
-        chrome.i18n.getMessage('pagePipBtn') || '画中画',
+        safeI18n('pagePipBtn', '画中画'),
         async () => {
           if (!hoveredVideo) return;
           try {
@@ -341,7 +384,7 @@ export default defineContentScript({
         }
       );
 
-      bar.append(locateBtn, identifyBtn, pipBtn);
+      bar.append(locateBtn, pinBtn, identifyBtn, pipBtn);
       bar.addEventListener('mouseenter', () => {
         if (hideTimer) clearTimeout(hideTimer);
       });
@@ -359,7 +402,7 @@ export default defineContentScript({
       }
       const bar = getOrCreateHoverBar();
       bar.style.display = 'inline-flex';
-      const barW = bar.offsetWidth || 185;
+      const barW = bar.offsetWidth || 235;
       bar.style.top = `${Math.max(8, rect.top + 8)}px`;
       bar.style.left = `${Math.max(8, Math.min(window.innerWidth - barW - 8, rect.right - barW - 8))}px`;
     }

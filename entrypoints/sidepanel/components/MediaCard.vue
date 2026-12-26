@@ -17,6 +17,7 @@ const props = defineProps<{
   selectedId: string;
   isChecked: boolean;
   isFocused: boolean;
+  isPinned?: boolean;
   isPreviewOpen: boolean;
   previewBlobUrl?: string;
   previewHint?: string;
@@ -24,6 +25,7 @@ const props = defineProps<{
   subtitlePreviewText?: string;
   t: (key: string) => string;
   onToggleCheck: (id: string, checked: boolean) => void;
+  onTogglePin?: () => void;
   onSelectVariant?: (groupKey: string, itemId: string) => void;
   onTogglePreview: (item: MediaItem) => void;
   onLoadFullPreview?: (item: MediaItem) => Promise<void>;
@@ -34,6 +36,7 @@ const props = defineProps<{
   onDownload: (item: MediaItem) => Promise<void>;
   onMuxPairDownload?: (videoItem: MediaItem, audioUrl: string) => Promise<void>;
   pairedAudioUrl?: string;
+  muxProgress?: { active: boolean; videoId: string; pct: number; text: string };
   onExportMse: (item: MediaItem) => Promise<void>;
   onToSrt: (item: MediaItem) => Promise<void>;
   onOpenQr: (item: MediaItem) => void;
@@ -147,6 +150,18 @@ async function handlePrimaryDownload() {
   }
 }
 
+const isCardMuxing = computed(() =>
+  Boolean(props.muxProgress?.active && props.muxProgress.videoId === item.value.id)
+);
+
+const muxCardBtnText = computed(() => {
+  if (isCardMuxing.value) {
+    const pct = Math.round(props.muxProgress?.pct || 0);
+    return pct > 0 && pct < 100 ? `${pct}%` : pct >= 100 ? '100%' : '...';
+  }
+  return busy.value ? '...' : props.t('muxDownloadBtn');
+});
+
 async function handleMuxPair() {
   if (!props.pairedAudioUrl || !props.onMuxPairDownload) return;
   busy.value = true;
@@ -189,6 +204,18 @@ function cycleSpeed() {
   if (videoRef.value) videoRef.value.playbackRate = speed.value;
   if (pairedAudioRef.value) pairedAudioRef.value.playbackRate = speed.value;
 }
+
+const canVideoThumbFallback = computed(
+  () =>
+    !effectivePoster.value &&
+    !item.value.isBlob &&
+    !item.value.url.startsWith('blob:') &&
+    item.value.category === 'video' &&
+    /^(mp4|webm|mov|m4v)$/i.test(item.value.ext || '') &&
+    item.value.url.startsWith('http')
+);
+
+const videoThumbFailed = ref(false);
 
 const canInlinePreview = computed(() => !item.value.isBlob && item.value.ext !== 'mpd');
 
@@ -239,6 +266,7 @@ watch(
   () => {
     posterBroken.value = false;
     capturedThumb.value = '';
+    videoThumbFailed.value = false;
   }
 );
 
@@ -265,7 +293,11 @@ watch(
 </script>
 
 <template>
-  <div class="card" :class="{ 'is-focused': isFocused }" :data-focused="isFocused ? 'true' : undefined">
+  <div
+    class="card"
+    :class="{ 'is-focused': isFocused, 'is-pinned': isPinned }"
+    :data-focused="isFocused ? 'true' : undefined"
+  >
     <div class="card-top">
       <input
         type="checkbox"
@@ -290,6 +322,15 @@ watch(
           class="card-thumb-img"
           referrerpolicy="no-referrer"
           @error="() => { if (!capturedThumb) posterBroken = true; else capturedThumb = ''; }"
+        />
+        <video
+          v-else-if="canVideoThumbFallback && !videoThumbFailed"
+          :src="`${item.url}#t=0.1`"
+          class="card-thumb-img"
+          preload="metadata"
+          muted
+          playsinline
+          @error="videoThumbFailed = true"
         />
         <svg v-else class="card-thumb-placeholder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
           <rect x="3" y="5" width="18" height="14" rx="2" />
@@ -327,6 +368,20 @@ watch(
           >
             {{ t('blobBadge') }}
           </span>
+          <button
+            v-if="onTogglePin"
+            type="button"
+            class="pin-btn"
+            :class="{ 'is-pinned': isPinned }"
+            :title="isPinned ? t('unpinTooltip') : t('pinTooltip')"
+            :aria-pressed="Boolean(isPinned)"
+            @click.stop="onTogglePin()"
+          >
+            <svg viewBox="0 0 24 24" :fill="isPinned ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 17v5" />
+              <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+            </svg>
+          </button>
         </div>
 
         <input
@@ -375,10 +430,10 @@ watch(
         v-if="pairedAudioUrl && onMuxPairDownload && !item.isBlob && item.ext !== 'm3u8'"
         type="button"
         class="btn btn-xs btn-primary"
-        :disabled="busy"
+        :disabled="busy || isCardMuxing"
         @click="handleMuxPair"
       >
-        {{ busy ? '...' : t('muxDownloadBtn') }}
+        {{ muxCardBtnText }}
       </button>
 
       <button
@@ -431,6 +486,16 @@ watch(
       >
         {{ group.items.length > 1 ? t('deleteGroup') : t('deleteItem') }}
       </button>
+    </div>
+
+    <div v-if="isCardMuxing && muxProgress" class="mux-progress-panel">
+      <div class="mux-progress-meta">
+        <span>{{ muxProgress.text }}</span>
+        <span class="mux-progress-pct">{{ Math.round(muxProgress.pct) }}%</span>
+      </div>
+      <div class="progress-bar">
+        <div class="progress-fill" :style="{ width: `${Math.min(100, Math.max(2, muxProgress.pct))}%` }" />
+      </div>
     </div>
 
     <div v-if="isPreviewOpen" class="preview-box">

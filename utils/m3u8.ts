@@ -284,29 +284,48 @@ export async function downloadAndMergeM3U8(
     }
   }
 
+  async function downloadSegment(idx: number) {
+    const seg = segments[idx];
+    const res = await fetchWithRetry(seg.url, { credentials: 'include', signal });
+    if (!res.ok) throw new Error(`分片 ${idx + 1} 下载失败: HTTP ${res.status}`);
+    let buf = await res.arrayBuffer();
+
+    if (seg.key && seg.key.method === 'AES-128' && seg.key.uri) {
+      const key = await getCryptoKey(seg.key.uri);
+      const iv = parseHexIv(seg.key.iv, idx);
+      buf = await crypto.subtle.decrypt({ name: 'AES-CBC', iv }, key, buf);
+    }
+
+    chunks[idx] = new Uint8Array(buf);
+    completed++;
+    onProgress?.(completed, segments.length);
+  }
+
+  const failedIndices: number[] = [];
   async function worker() {
     while (nextIdx < segments.length) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const idx = nextIdx++;
-      const seg = segments[idx];
-
-      const res = await fetchWithRetry(seg.url, { credentials: 'include', signal });
-      if (!res.ok) throw new Error(`分片 ${idx + 1} 下载失败: HTTP ${res.status}`);
-      let buf = await res.arrayBuffer();
-
-      if (seg.key && seg.key.method === 'AES-128' && seg.key.uri) {
-        const key = await getCryptoKey(seg.key.uri);
-        const iv = parseHexIv(seg.key.iv, idx);
-        buf = await crypto.subtle.decrypt({ name: 'AES-CBC', iv }, key, buf);
+      try {
+        await downloadSegment(idx);
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') throw err;
+        failedIndices.push(idx);
       }
-
-      chunks[idx] = new Uint8Array(buf);
-      completed++;
-      onProgress?.(completed, segments.length);
     }
   }
 
   await Promise.all(Array.from({ length: Math.min(concurrency, segments.length) }, worker));
+
+  // Sequential fallback retry for transient failures caused by concurrent bursts
+  if (failedIndices.length > 0) {
+    failedIndices.sort((a, b) => a - b);
+    for (const idx of failedIndices) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      await new Promise((r) => setTimeout(r, 400));
+      await downloadSegment(idx);
+    }
+  }
 
   const allParts = initChunk ? [initChunk, ...chunks] : chunks;
   return new Blob(allParts, { type: initChunk ? 'video/mp4' : 'video/mp2t' });

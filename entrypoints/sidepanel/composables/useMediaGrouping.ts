@@ -9,7 +9,7 @@ import {
 } from '../../../utils/media';
 import type { MediaGroup, MediaItem, MediaSettings } from '../../../utils/types';
 
-export type CategoryFilter = 'all' | 'video' | 'audio' | 'stream' | 'subtitle';
+export type CategoryFilter = 'all' | 'pinned' | 'video' | 'audio' | 'stream' | 'subtitle';
 
 export function getResolutionScore(item: MediaItem): number {
   const res = item.resolution || extractResolutionFromUrl(item.url);
@@ -46,7 +46,7 @@ export function useMediaGrouping(options: {
   categoryFilter: Ref<CategoryFilter>;
   searchQuery: Ref<string>;
   sortOrder: Ref<'asc' | 'desc'>;
-  focusedUrl: Ref<string>;
+  pinnedKeys: Ref<Set<string>>;
   selectedGroupItemByKey: Map<string, string>;
   previewAudioBlobUrls: Map<string, string>;
 }) {
@@ -56,7 +56,7 @@ export function useMediaGrouping(options: {
     categoryFilter,
     searchQuery,
     sortOrder,
-    focusedUrl,
+    pinnedKeys,
     selectedGroupItemByKey,
     previewAudioBlobUrls
   } = options;
@@ -81,6 +81,17 @@ export function useMediaGrouping(options: {
 
   const counts = computed(() => countMediaGroups(baseVisibleItems.value, Boolean(settings.value.hideSegments)));
 
+  const pinnedCount = computed(() => {
+    const pinned = pinnedKeys.value;
+    if (!pinned.size) return 0;
+    const matched = new Set<string>();
+    for (const item of baseVisibleItems.value) {
+      const key = getMediaGroupKey(item);
+      if (pinned.has(key)) matched.add(key);
+    }
+    return matched.size;
+  });
+
   const pairedAudioUrlSet = computed(() => {
     const set = new Set<string>();
     for (const item of baseVisibleItems.value) {
@@ -98,7 +109,9 @@ export function useMediaGrouping(options: {
       if (categoryFilter.value === 'all' && item.category === 'audio' && pairedSet.has(item.url)) {
         return false;
       }
-      if (categoryFilter.value !== 'all') {
+      if (categoryFilter.value === 'pinned') {
+        if (!pinnedKeys.value.has(getMediaGroupKey(item))) return false;
+      } else if (categoryFilter.value !== 'all') {
         if (item.category !== categoryFilter.value) return false;
       }
       if (q) {
@@ -153,9 +166,6 @@ export function useMediaGrouping(options: {
     };
 
     list.sort((a, b) => {
-      const aFocus = focusedUrl.value && a.items.some((x) => x.url === focusedUrl.value) ? 1 : 0;
-      const bFocus = focusedUrl.value && b.items.some((x) => x.url === focusedUrl.value) ? 1 : 0;
-      if (aFocus !== bFocus) return bFocus - aFocus;
       if (sortOrder.value === 'asc') {
         const aDom = getGroupDomOrder(a);
         const bDom = getGroupDomOrder(b);
@@ -182,6 +192,7 @@ export function useMediaGrouping(options: {
 
   return {
     counts,
+    pinnedCount,
     filteredItems,
     groups,
     getPairedAudioUrl

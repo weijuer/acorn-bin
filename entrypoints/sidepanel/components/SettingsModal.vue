@@ -139,50 +139,74 @@ function handleSave() {
 
       <div class="settings-section">
         <div class="settings-section-title">{{ t('secAdvanced') }}</div>
-        <label class="setting-row">
-          <span>{{ t('setOnlyActivePlayback') }}</span>
-          <span class="switch">
-            <input v-model="form.onlyActivePlayback" type="checkbox" role="switch" switch />
-            <span class="slider"></span>
-          </span>
-        </label>
-        <label class="setting-row">
-          <span>{{ t('setHideSegments') }}</span>
-          <span class="switch">
-            <input v-model="form.hideSegments" type="checkbox" role="switch" switch />
-            <span class="slider"></span>
-          </span>
-        </label>
-        <label class="setting-row">
-          <span>{{ t('setTranscodeH264') }}</span>
-          <span class="switch">
-            <input v-model="form.transcodeToH264" type="checkbox" role="switch" switch />
-            <span class="slider"></span>
-          </span>
-        </label>
-        <label class="setting-row">
-          <span>{{ t('setUseTemplate') }}</span>
-          <span class="switch">
-            <input v-model="form.useFilenameTemplate" type="checkbox" role="switch" switch />
-            <span class="slider"></span>
-          </span>
-        </label>
+        <div class="setting-item">
+          <label class="setting-row">
+            <span>{{ t('setOnlyActivePlayback') }}</span>
+            <span class="switch">
+              <input v-model="form.onlyActivePlayback" type="checkbox" role="switch" switch />
+              <span class="slider"></span>
+            </span>
+          </label>
+          <p class="setting-desc">{{ t('setOnlyActivePlaybackDesc') }}</p>
+        </div>
+        <div class="setting-item">
+          <label class="setting-row">
+            <span>{{ t('setHideSegments') }}</span>
+            <span class="switch">
+              <input v-model="form.hideSegments" type="checkbox" role="switch" switch />
+              <span class="slider"></span>
+            </span>
+          </label>
+          <p class="setting-desc">{{ t('setHideSegmentsDesc') }}</p>
+        </div>
+        <div class="setting-item">
+          <label class="setting-row">
+            <span>{{ t('setTranscodeH264') }}</span>
+            <span class="switch">
+              <input v-model="form.transcodeToH264" type="checkbox" role="switch" switch />
+              <span class="slider"></span>
+            </span>
+          </label>
+          <p class="setting-desc">{{ t('setTranscodeH264Desc') }}</p>
+        </div>
+        <div class="setting-item">
+          <label class="setting-row">
+            <span>{{ t('setUseTemplate') }}</span>
+            <span class="switch">
+              <input v-model="form.useFilenameTemplate" type="checkbox" role="switch" switch />
+              <span class="slider"></span>
+            </span>
+          </label>
+          <p class="setting-desc">{{ t('setUseTemplateDesc') }}</p>
+        </div>
         <div class="setting-field">
           <label for="setMinSize">{{ t('setMinSize') }}</label>
           <input id="setMinSize" v-model.number="form.minSizeKb" type="number" min="0" step="1" class="input" />
+          <p class="setting-desc">{{ t('setMinSizeDesc') }}</p>
         </div>
         <div class="setting-field">
           <label for="setFilenameTemplate">{{ t('setTemplate') }}</label>
           <input id="setFilenameTemplate" v-model="form.filenameTemplate" type="text" placeholder="{title}_{res}_{time}" class="input" />
+          <p class="setting-desc">{{ t('setTemplateDesc') }}</p>
         </div>
         <div class="setting-field">
           <label for="setCustomExt">{{ t('setCustomExt') }}</label>
           <input id="setCustomExt" v-model="form.customExtText" type="text" placeholder="dat, m4b" class="input" />
+          <p class="setting-desc">{{ t('setCustomExtDesc') }}</p>
         </div>
         <div class="setting-field">
           <label for="setIgnoredHosts">{{ t('setIgnoredHosts') }}</label>
           <input id="setIgnoredHosts" v-model="form.ignoredHostsText" type="text" placeholder="example.com, ads.site" class="input" />
+          <p class="setting-desc">{{ t('setIgnoredHostsDesc') }}</p>
         </div>
+      </div>
+
+      <div class="privacy-note">
+        <svg class="privacy-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          <path d="m9 12 2 2 4-4" />
+        </svg>
+        <span>{{ t('privacyLocalNote') }}</span>
       </div>
 
       <div class="modal-footer">
