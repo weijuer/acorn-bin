@@ -4,7 +4,7 @@ export default defineConfig({
   modules: ['@wxt-dev/module-vue'],
   manifest: {
     name: '__MSG_extName__',
-    version: '5.1.0',
+    version: '5.2.0',
     description: '__MSG_extDescription__',
     default_locale: 'zh_CN',
     minimum_chrome_version: '114',
@@ -16,7 +16,8 @@ export default defineConfig({
       'scripting',
       'downloads',
       'contextMenus',
-      'storage'
+      'storage',
+      'notifications'
     ],
     host_permissions: ['<all_urls>'],
     action: {

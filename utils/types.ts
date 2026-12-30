@@ -11,10 +11,13 @@ export interface MediaSettings {
   hideSegments: boolean;
   showBadge: boolean;
   soundEnabled: boolean;
+  notifyEnabled?: boolean;
   lang: AppLang;
   theme: AppTheme;
   filenameTemplate: string;
   useFilenameTemplate?: boolean;
+  autoRemuxToMp4?: boolean;
+  targetContainer?: 'mp4' | 'original';
   transcodeToH264?: boolean;
   customExtensions: string[];
   ignoredHosts?: string[];

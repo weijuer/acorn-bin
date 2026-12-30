@@ -14,6 +14,7 @@ import {
   sanitizeFilename
 } from '../../utils/media';
 import { buildMp4FromTracks, isIsoBmff, muxVideoAndAudioBuffers, parseIsoBmffTracks } from '../../utils/muxer';
+import { remuxToMp4 } from '../../utils/transmux';
 import {
   playErrorSound,
   playSniffSound,
@@ -192,6 +193,12 @@ function showToast(msg: string) {
   }, 2600);
 }
 
+function notifySuccess(msg: string) {
+  playSuccessSound();
+  showToast(msg);
+  chrome.runtime.sendMessage({ type: 'SHOW_NOTIFICATION', title: 'AcornBin', message: msg }).catch(() => {});
+}
+
 function closeMoreMenu() {
   try {
     moreMenuRef.value?.hidePopover?.();
@@ -296,6 +303,27 @@ async function refreshActiveTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   activeTabId.value = tab?.id ?? null;
   activeTabUrl.value = tab?.url || '';
+}
+
+async function handleIgnoreMediaHost(item: MediaItem) {
+  playTapSound();
+  let host = '';
+  try {
+    host = new URL(item.url).hostname.toLowerCase();
+  } catch {
+    return;
+  }
+  if (!host) return;
+  const cur = Array.isArray(settings.value.ignoredHosts) ? [...settings.value.ignoredHosts] : [];
+  if (!cur.some((h) => h.toLowerCase() === host)) {
+    const next = [...cur, host];
+    const res = await chrome.runtime.sendMessage({
+      type: 'UPDATE_SETTINGS',
+      settings: { ignoredHosts: next }
+    });
+    settings.value = { ...settings.value, ...(res?.settings || { ignoredHosts: next }) };
+  }
+  showToast(t('siteIgnoredToast', { host }));
 }
 
 async function handleToggleIgnoreSite() {
@@ -744,8 +772,26 @@ async function fetchAndSave(item: MediaItem) {
     if (ct.includes('text/html') || ct.includes('application/json')) {
       throw new Error(t('invalidMediaResponse', { ct: ct.split(';')[0] }));
     }
-    const blob = await readBlobWithProgress(resp, ct || 'video/mp4');
-    const saved = saveBlobToDisk(blob, item.filename, item.ext || 'mp4');
+    let blob = await readBlobWithProgress(resp, ct || 'video/mp4');
+    let outExt = item.ext || 'mp4';
+    const wantRemux =
+      settings.value.targetContainer !== 'original' &&
+      settings.value.autoRemuxToMp4 !== false &&
+      /^(ts|flv)$/i.test(outExt);
+    if (wantRemux) {
+      try {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const remuxed = remuxToMp4(bytes, (st) => showToast(st));
+        if (remuxed) {
+          blob = remuxed;
+          outExt = 'mp4';
+        }
+      } catch (remuxErr) {
+        console.warn('Auto remux failed, keeping original format:', remuxErr);
+      }
+    }
+    const baseName = (item.filename || 'media').replace(/\.[^.]+$/, '');
+    const saved = saveBlobToDisk(blob, `${baseName}.${outExt}`, outExt);
     playSuccessSound();
     showToast(t('savedFileToast', { name: saved }));
   } catch (err) {
@@ -889,6 +935,7 @@ async function handleMuxPairDownload(
     muxProgress.text = doneMsg;
     playSuccessSound();
     showToast(doneMsg);
+    chrome.runtime.sendMessage({ type: 'SHOW_NOTIFICATION', title: 'AcornBin', message: doneMsg }).catch(() => {});
     muxProgressResetTimer = setTimeout(() => {
       muxProgress.active = false;
       muxProgress.videoId = '';
@@ -1351,6 +1398,7 @@ onUnmounted(() => {
         :on-export-mse="handleExportMse"
         :on-to-srt="handleToSrt"
         :on-open-qr="(item) => { qrTargetUrl = item.url; qrTargetTitle = item.filename || item.url; qrModalOpen = true; }"
+        :on-ignore-host="handleIgnoreMediaHost"
         :on-delete-group="handleDeleteGroup"
         :on-rename="handleRename"
         :on-screenshot="handleScreenshot"
@@ -1363,6 +1411,7 @@ onUnmounted(() => {
       :open="m3u8ModalOpen"
       :item="m3u8TargetItem"
       :all-items="allItems"
+      :auto-remux-to-mp4="settings.targetContainer !== 'original' && settings.autoRemuxToMp4 !== false"
       :t="t"
       :ensure-referer-rule="ensureRefererRule"
       :resolve-group-audio-uri="resolveGroupAudioUri"
@@ -1370,7 +1419,7 @@ onUnmounted(() => {
       :save-blob-to-disk="saveBlobToDisk"
       :copy-text="copyText"
       @close="m3u8ModalOpen = false"
-      @success="(m) => { playSuccessSound(); showToast(m); }"
+      @success="notifySuccess"
       @error="(m) => { playErrorSound(); showToast(m); }"
     />
 
@@ -1397,7 +1446,7 @@ onUnmounted(() => {
       :ensure-referer-rule="ensureRefererRule"
       :save-blob-to-disk="saveBlobToDisk"
       @close="muxModalOpen = false"
-      @success="(m) => { playSuccessSound(); showToast(m); }"
+      @success="notifySuccess"
       @error="(m) => { playErrorSound(); showToast(m); }"
     />
 
@@ -1434,7 +1483,7 @@ onUnmounted(() => {
       :t="t"
       :ensure-referer-rule="ensureRefererRule"
       @close="imageExportModalOpen = false"
-      @success="(m) => { playSuccessSound(); showToast(m); }"
+      @success="notifySuccess"
       @error="(m) => { playErrorSound(); showToast(m); }"
     />
 

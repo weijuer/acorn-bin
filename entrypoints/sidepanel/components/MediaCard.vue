@@ -40,6 +40,7 @@ const props = defineProps<{
   onExportMse: (item: MediaItem) => Promise<void>;
   onToSrt: (item: MediaItem) => Promise<void>;
   onOpenQr: (item: MediaItem) => void;
+  onIgnoreHost?: (item: MediaItem) => void;
   onDeleteGroup: (ids: string[]) => void;
   onRename: (item: MediaItem, nextName: string) => Promise<void>;
   onScreenshot: (videoEl: HTMLVideoElement, filename: string) => void;
@@ -477,6 +478,16 @@ watch(
 
       <button v-if="!item.isBlob" type="button" class="btn btn-xs" @click="onOpenQr(item)">
         {{ t('qrBtn') }}
+      </button>
+
+      <button
+        v-if="onIgnoreHost && !item.isBlob && item.url.startsWith('http')"
+        type="button"
+        class="btn btn-xs"
+        :title="t('ignoreHostTooltip')"
+        @click="onIgnoreHost(item)"
+      >
+        {{ t('ignoreHostBtn') }}
       </button>
 
       <button

@@ -21,10 +21,13 @@ export const DEFAULT_SETTINGS: MediaSettings = {
   hideSegments: true,
   showBadge: true,
   soundEnabled: true,
+  notifyEnabled: true,
   lang: 'zh-CN',
   theme: 'auto',
   filenameTemplate: '',
   useFilenameTemplate: true,
+  autoRemuxToMp4: true,
+  targetContainer: 'mp4',
   transcodeToH264: false,
   customExtensions: [],
   ignoredHosts: []

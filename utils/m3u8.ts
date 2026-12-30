@@ -241,7 +241,11 @@ async function fetchWithRetry(
 export async function downloadAndMergeM3U8(
   playlist: Extract<ParsedM3u8, { type: 'media' }>,
   onProgress?: (done: number, total: number) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: {
+    concurrency?: number;
+    waitIfPaused?: () => Promise<void>;
+  }
 ): Promise<Blob> {
   const { segments, initMapUrl, initMapRange } = playlist;
   if (!segments || segments.length === 0) {
@@ -262,7 +266,8 @@ export async function downloadAndMergeM3U8(
   const chunks: Uint8Array<ArrayBuffer>[] = new Array(segments.length);
   let completed = 0;
   let nextIdx = 0;
-  const concurrency = 4;
+  const rawConc = Number(options?.concurrency);
+  const concurrency = Number.isFinite(rawConc) ? Math.max(1, Math.min(8, Math.round(rawConc))) : 4;
 
   let initChunk: Uint8Array<ArrayBuffer> | null = null;
   if (initMapUrl) {
@@ -305,6 +310,8 @@ export async function downloadAndMergeM3U8(
   async function worker() {
     while (nextIdx < segments.length) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (options?.waitIfPaused) await options.waitIfPaused();
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const idx = nextIdx++;
       try {
         await downloadSegment(idx);
@@ -322,6 +329,7 @@ export async function downloadAndMergeM3U8(
     failedIndices.sort((a, b) => a - b);
     for (const idx of failedIndices) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (options?.waitIfPaused) await options.waitIfPaused();
       await new Promise((r) => setTimeout(r, 400));
       await downloadSegment(idx);
     }

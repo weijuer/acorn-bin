@@ -9,6 +9,7 @@ import {
 } from '../../../utils/m3u8';
 import { buildCurlCommand, formatBytes, formatDuration, getMediaGroupKey } from '../../../utils/media';
 import { muxVideoAndAudioBuffers } from '../../../utils/muxer';
+import { remuxToMp4 } from '../../../utils/transmux';
 import type { MediaItem, ParsedM3u8 } from '../../../utils/types';
 import { useModalDialog } from '../composables/useDialog';
 
@@ -16,6 +17,7 @@ const props = defineProps<{
   open: boolean;
   item: MediaItem | null;
   allItems: MediaItem[];
+  autoRemuxToMp4?: boolean;
   t: (key: string, vars?: Record<string, string | number>) => string;
   ensureRefererRule: (url: string, referer: string) => Promise<void>;
   resolveGroupAudioUri: (item: MediaItem) => Promise<string>;
@@ -41,11 +43,39 @@ const estSizeText = ref('');
 const trimStart = ref('');
 const trimEnd = ref('');
 const busy = ref(false);
+const paused = ref(false);
+const concurrency = ref(4);
 const progressPct = ref(0);
 const progressText = ref('');
 let abortCtrl: AbortController | null = null;
+let pauseResolvers: Array<() => void> = [];
+
+function resumeAllPaused() {
+  paused.value = false;
+  const list = pauseResolvers;
+  pauseResolvers = [];
+  for (const r of list) r();
+}
+
+function waitIfPaused(): Promise<void> {
+  if (!paused.value) return Promise.resolve();
+  return new Promise((resolve) => {
+    pauseResolvers.push(resolve);
+  });
+}
+
+function togglePause() {
+  if (!busy.value) return;
+  if (paused.value) {
+    resumeAllPaused();
+  } else {
+    paused.value = true;
+    progressText.value = props.t('m3u8PausedHint');
+  }
+}
 
 function handleCancelDownload() {
+  resumeAllPaused();
   if (abortCtrl) {
     abortCtrl.abort();
     abortCtrl = null;
@@ -55,6 +85,7 @@ function handleCancelDownload() {
 }
 
 function handleClose() {
+  resumeAllPaused();
   if (abortCtrl) {
     abortCtrl.abort();
     abortCtrl = null;
@@ -216,7 +247,8 @@ async function handleMergeDownload() {
         vDone = done;
         updateCombinedProgress();
       },
-      abortCtrl?.signal
+      abortCtrl?.signal,
+      { concurrency: concurrency.value, waitIfPaused }
     );
 
     const audioPromise: Promise<Blob | null> = chosenAudioUrl
@@ -237,7 +269,8 @@ async function handleMergeDownload() {
                   aDone = done;
                   updateCombinedProgress();
                 },
-                abortCtrl?.signal
+                abortCtrl?.signal,
+                { concurrency: concurrency.value, waitIfPaused }
               );
             }
             aDone = aTotal;
@@ -269,6 +302,23 @@ async function handleMergeDownload() {
         return;
       } catch (muxErr) {
         console.warn('M3U8 audio mux failed, falling back to video only:', muxErr);
+      }
+    }
+
+    if (!parsed.value.initMapUrl && props.autoRemuxToMp4 !== false) {
+      try {
+        const tsBytes = new Uint8Array(await videoBlob.arrayBuffer());
+        const mp4Blob = remuxToMp4(tsBytes, (st) => {
+          progressText.value = st;
+        });
+        if (mp4Blob) {
+          const saved = props.saveBlobToDisk(mp4Blob, `${resolvedBase}.mp4`, 'mp4');
+          handleClose();
+          emit('success', props.t('m3u8MergeDoneToast', { name: saved }));
+          return;
+        }
+      } catch (remuxErr) {
+        console.warn('TS -> MP4 remux failed, falling back to raw .ts:', remuxErr);
       }
     }
 
@@ -310,7 +360,8 @@ async function handleAudioOnly() {
               pct: progressPct.value
             });
           },
-          abortCtrl?.signal
+          abortCtrl?.signal,
+          { concurrency: concurrency.value, waitIfPaused }
         );
       }
     } else {
@@ -399,19 +450,44 @@ async function handleAudioOnly() {
           </select>
         </div>
 
+        <div class="setting-field">
+          <label for="m3u8Concurrency">{{ t('m3u8ConcurrencyLabel') }}: {{ concurrency }}</label>
+          <div style="display: flex; gap: 6px; flex-wrap: wrap">
+            <button
+              v-for="n in [1, 2, 4, 6, 8]"
+              :key="n"
+              type="button"
+              class="btn btn-xs"
+              :class="{ 'btn-primary': concurrency === n }"
+              :disabled="busy"
+              @click="concurrency = n"
+            >
+              {{ n }}
+            </button>
+          </div>
+        </div>
+
         <div v-if="busy || progressText" style="display: flex; flex-direction: column; gap: 4px">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
             <span class="muted" style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
               {{ progressText }}
             </span>
-            <button
-              v-if="busy"
-              type="button"
-              class="btn btn-xs btn-danger-text"
-              @click="handleCancelDownload"
-            >
-              {{ t('cancelBtn') }}
-            </button>
+            <div v-if="busy" style="display: flex; gap: 4px; flex-shrink: 0">
+              <button
+                type="button"
+                class="btn btn-xs"
+                @click="togglePause"
+              >
+                {{ paused ? t('m3u8ResumeBtn') : t('m3u8PauseBtn') }}
+              </button>
+              <button
+                type="button"
+                class="btn btn-xs btn-danger-text"
+                @click="handleCancelDownload"
+              >
+                {{ t('cancelBtn') }}
+              </button>
+            </div>
           </div>
           <div class="progress-bar"><div class="progress-fill" :style="{ width: `${progressPct}%` }" /></div>
         </div>

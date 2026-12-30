@@ -25,8 +25,11 @@ const form = reactive({
   onlyActivePlayback: true,
   showBadge: true,
   soundEnabled: true,
+  notifyEnabled: true,
   hideSegments: true,
   useFilenameTemplate: true,
+  autoRemuxToMp4: true,
+  targetContainer: 'mp4' as 'mp4' | 'original',
   transcodeToH264: false,
   minSizeKb: 0,
   filenameTemplate: '',
@@ -45,8 +48,11 @@ watch(
     form.onlyActivePlayback = props.settings.onlyActivePlayback !== false;
     form.showBadge = props.settings.showBadge !== false;
     form.soundEnabled = props.settings.soundEnabled !== false;
+    form.notifyEnabled = props.settings.notifyEnabled !== false;
     form.hideSegments = Boolean(props.settings.hideSegments);
     form.useFilenameTemplate = props.settings.useFilenameTemplate !== false;
+    form.autoRemuxToMp4 = props.settings.autoRemuxToMp4 !== false;
+    form.targetContainer = props.settings.targetContainer || 'mp4';
     form.transcodeToH264 = Boolean(props.settings.transcodeToH264);
     form.minSizeKb = Math.round((props.settings.minSize || 0) / 1024);
     form.filenameTemplate = props.settings.filenameTemplate || '';
@@ -72,8 +78,11 @@ function handleSave() {
     onlyActivePlayback: form.onlyActivePlayback,
     showBadge: form.showBadge,
     soundEnabled: form.soundEnabled,
+    notifyEnabled: form.notifyEnabled,
     hideSegments: form.hideSegments,
     useFilenameTemplate: form.useFilenameTemplate,
+    autoRemuxToMp4: form.autoRemuxToMp4,
+    targetContainer: form.targetContainer,
     transcodeToH264: form.transcodeToH264,
     minSize: Math.max(0, Number(form.minSizeKb) || 0) * 1024,
     filenameTemplate: form.filenameTemplate.trim(),
@@ -135,6 +144,47 @@ function handleSave() {
             <span class="slider"></span>
           </span>
         </label>
+        <label class="setting-row">
+          <span>{{ t('setNotify') }}</span>
+          <span class="switch">
+            <input v-model="form.notifyEnabled" type="checkbox" role="switch" switch />
+            <span class="slider"></span>
+          </span>
+        </label>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-section-title">{{ t('secTranscode') }}</div>
+        <div class="setting-item">
+          <div class="setting-row">
+            <span>{{ t('setTargetContainer') }}</span>
+            <select v-model="form.targetContainer" class="input" style="width: auto; padding: 4px 10px">
+              <option value="mp4">{{ t('setTargetContainerMp4') }}</option>
+              <option value="original">{{ t('setTargetContainerOriginal') }}</option>
+            </select>
+          </div>
+          <p class="setting-desc">{{ t('setTargetContainerDesc') }}</p>
+        </div>
+        <div class="setting-item">
+          <label class="setting-row">
+            <span>{{ t('setAutoRemuxMp4') }}</span>
+            <span class="switch">
+              <input v-model="form.autoRemuxToMp4" type="checkbox" role="switch" switch />
+              <span class="slider"></span>
+            </span>
+          </label>
+          <p class="setting-desc">{{ t('setAutoRemuxMp4Desc') }}</p>
+        </div>
+        <div class="setting-item">
+          <label class="setting-row">
+            <span>{{ t('setTranscodeH264') }}</span>
+            <span class="switch">
+              <input v-model="form.transcodeToH264" type="checkbox" role="switch" switch />
+              <span class="slider"></span>
+            </span>
+          </label>
+          <p class="setting-desc">{{ t('setTranscodeH264Desc') }}</p>
+        </div>
       </div>
 
       <div class="settings-section">
@@ -161,16 +211,6 @@ function handleSave() {
         </div>
         <div class="setting-item">
           <label class="setting-row">
-            <span>{{ t('setTranscodeH264') }}</span>
-            <span class="switch">
-              <input v-model="form.transcodeToH264" type="checkbox" role="switch" switch />
-              <span class="slider"></span>
-            </span>
-          </label>
-          <p class="setting-desc">{{ t('setTranscodeH264Desc') }}</p>
-        </div>
-        <div class="setting-item">
-          <label class="setting-row">
             <span>{{ t('setUseTemplate') }}</span>
             <span class="switch">
               <input v-model="form.useFilenameTemplate" type="checkbox" role="switch" switch />
@@ -182,6 +222,23 @@ function handleSave() {
         <div class="setting-field">
           <label for="setMinSize">{{ t('setMinSize') }}</label>
           <input id="setMinSize" v-model.number="form.minSizeKb" type="number" min="0" step="1" class="input" />
+          <div style="display: flex; gap: 6px; flex-wrap: wrap">
+            <button
+              v-for="p in ([
+                { label: t('minSizePresetAll'), kb: 0 },
+                { label: '500 KB', kb: 500 },
+                { label: '1 MB', kb: 1024 },
+                { label: '5 MB', kb: 5120 }
+              ] as const)"
+              :key="p.kb"
+              type="button"
+              class="btn btn-xs"
+              :class="{ 'btn-primary': form.minSizeKb === p.kb }"
+              @click="form.minSizeKb = p.kb"
+            >
+              {{ p.label }}
+            </button>
+          </div>
           <p class="setting-desc">{{ t('setMinSizeDesc') }}</p>
         </div>
         <div class="setting-field">

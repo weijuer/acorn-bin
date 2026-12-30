@@ -79,11 +79,26 @@ export default defineBackground(() => {
     }
   }
 
+  function showSystemNotification(title: string, message: string) {
+    if (settings.notifyEnabled === false) return;
+    try {
+      chrome.notifications?.create({
+        type: 'basic',
+        iconUrl: chrome.runtime.getURL('icon/128.png'),
+        title,
+        message
+      });
+    } catch {
+      // ignore if notifications unavailable
+    }
+  }
+
   chrome.downloads.onChanged.addListener((delta) => {
     const info = pendingDownloads.get(delta.id);
     if (!info) return;
     if (delta.state?.current === 'complete') {
       pendingDownloads.delete(delta.id);
+      showSystemNotification('AcornBin', `${safeI18n('downloadCompleteTitle', '下载完成')}: ${info.filename}`);
     } else if (delta.state?.current === 'interrupted') {
       pendingDownloads.delete(delta.id);
       chrome.runtime
@@ -618,6 +633,14 @@ export default defineBackground(() => {
   }
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (
+      (msg?.type === 'FOCUS_FROM_PAGE' ||
+        msg?.type === 'PIN_FROM_PAGE' ||
+        msg?.type === 'IDENTIFY_SINGLE_MEDIA') &&
+      sender?.tab?.windowId !== undefined
+    ) {
+      chrome.sidePanel.open({ windowId: sender.tab.windowId }).catch(() => {});
+    }
     (async () => {
       await ensureStateLoaded();
 
@@ -1406,6 +1429,12 @@ export default defineBackground(() => {
 
         case 'SET_REFERER_RULE': {
           await setRefererRule(msg.url, msg.referer);
+          sendResponse({ ok: true });
+          break;
+        }
+
+        case 'SHOW_NOTIFICATION': {
+          showSystemNotification(String(msg.title || 'AcornBin'), String(msg.message || ''));
           sendResponse({ ok: true });
           break;
         }

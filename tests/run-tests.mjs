@@ -25,6 +25,7 @@ import {
 } from '../utils/media.ts';
 import { parseM3U8, parseTimeToSeconds, sliceSegmentsByTime } from '../utils/m3u8.ts';
 import { buildMp4FromTracks, parseIsoBmffTracks, isIsoBmff } from '../utils/muxer.ts';
+import { detectTransmuxerId, remuxToMp4 } from '../utils/transmux/index.ts';
 import { vttToSrt } from '../utils/subtitle.ts';
 import { generateQrMatrix } from '../utils/qrcode.ts';
 
@@ -532,4 +533,143 @@ test('parseMp4Duration extracts duration from moov/mvhd and fMP4 moov/mvex/mehd'
   assert.equal(parseMp4Duration(box('sidx', sidxPayload)), 9.5);
 
   assert.equal(parseMp4Duration(new Uint8Array(4)), 0);
+});
+
+test('remuxToMp4 converts synthetic MPEG-TS (H.264 + AAC) into playable ISO-BMFF MP4', async () => {
+  const makeTsPacket = (pid, pusi, payload) => {
+    const pkt = new Uint8Array(188);
+    pkt.fill(0xff);
+    pkt[0] = 0x47;
+    pkt[1] = (pusi ? 0x40 : 0x00) | ((pid >>> 8) & 0x1f);
+    pkt[2] = pid & 0xff;
+    const maxPayload = 184;
+    if (payload.length >= maxPayload) {
+      pkt[3] = 0x10; // payload only
+      pkt.set(payload.subarray(0, maxPayload), 4);
+    } else {
+      const afLen = maxPayload - payload.length - 1;
+      pkt[3] = 0x30; // adaptation + payload
+      pkt[4] = afLen;
+      if (afLen > 0) pkt[5] = 0x00;
+      pkt.set(payload, 5 + afLen);
+    }
+    return pkt;
+  };
+
+  // PAT: program 1 -> PMT PID 0x1000
+  const pat = new Uint8Array([
+    0x00, // pointer_field
+    0x00, 0xb0, 0x0d, 0x00, 0x01, 0xc1, 0x00, 0x00,
+    0x00, 0x01, 0xf0, 0x00, // prog 1 -> PID 0x1000
+    0x00, 0x00, 0x00, 0x00
+  ]);
+  // PMT: H.264 (0x1B) on PID 0x0100, AAC (0x0F) on PID 0x0101
+  const pmt = new Uint8Array([
+    0x00, // pointer_field
+    0x02, 0xb0, 0x17, 0x00, 0x01, 0xc1, 0x00, 0x00,
+    0xe1, 0x00, 0xf0, 0x00,
+    0x1b, 0xe1, 0x00, 0xf0, 0x00,
+    0x0f, 0xe1, 0x01, 0xf0, 0x00,
+    0x00, 0x00, 0x00, 0x00
+  ]);
+
+  const makePtsBytes = (pts) => {
+    const b0 = 0x21 | (((pts / 536870912) & 0x07) << 1);
+    const b1 = (pts >>> 22) & 0xff;
+    const b2 = 0x01 | (((pts >>> 15) & 0x7f) << 1);
+    const b3 = (pts >>> 7) & 0xff;
+    const b4 = 0x01 | ((pts & 0x7f) << 1);
+    return [b0, b1, b2, b3, b4];
+  };
+
+  // Minimal H.264 Annex-B SPS + PPS + IDR slice
+  const videoEs = new Uint8Array([
+    0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1e, 0xd9, 0x00, 0xa0, 0x47, 0xfe, 0x88,
+    0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80,
+    0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x10
+  ]);
+  const videoPes = new Uint8Array([
+    0, 0, 1, 0xe0, 0, 0, 0x80, 0x80, 5,
+    ...makePtsBytes(90000),
+    ...videoEs
+  ]);
+
+  // Minimal AAC ADTS frame (44.1kHz, stereo, frameLen = 10)
+  const frameLen = 10;
+  const audioPes = new Uint8Array([
+    0, 0, 1, 0xc0, 0, 0, 0x80, 0x80, 5,
+    ...makePtsBytes(90000),
+    0xff, 0xf1, 0x50, 0x80 | ((frameLen >>> 11) & 0x03), (frameLen >>> 3) & 0xff, ((frameLen & 0x07) << 5) | 0x1f, 0xfc,
+    0x21, 0x10, 0x04
+  ]);
+
+  const tsData = new Uint8Array(188 * 4);
+  tsData.set(makeTsPacket(0x0000, true, pat), 0);
+  tsData.set(makeTsPacket(0x1000, true, pmt), 188);
+  tsData.set(makeTsPacket(0x0100, true, videoPes), 188 * 2);
+  tsData.set(makeTsPacket(0x0101, true, audioPes), 188 * 3);
+
+  const mp4Blob = remuxToMp4(tsData);
+  assert.ok(mp4Blob, 'remuxToMp4 should return a Blob for valid MPEG-TS');
+  const mp4Bytes = new Uint8Array(await mp4Blob.arrayBuffer());
+  assert.equal(isIsoBmff(mp4Bytes), true);
+
+  const tracks = parseIsoBmffTracks(mp4Bytes);
+  assert.equal(tracks.length, 2);
+  assert.ok(tracks.some((t) => t.kind === 'video'));
+  assert.ok(tracks.some((t) => t.kind === 'audio'));
+});
+
+test('remuxToMp4 converts synthetic FLV (H.264 + AAC) into playable ISO-BMFF MP4 and detects MKV', async () => {
+  const makeFlvTag = (tagType, tsMs, payload) => {
+    const out = new Uint8Array(11 + payload.length + 4);
+    out[0] = tagType;
+    out[1] = (payload.length >>> 16) & 0xff;
+    out[2] = (payload.length >>> 8) & 0xff;
+    out[3] = payload.length & 0xff;
+    out[4] = (tsMs >>> 16) & 0xff;
+    out[5] = (tsMs >>> 8) & 0xff;
+    out[6] = tsMs & 0xff;
+    out[7] = (tsMs >>> 24) & 0xff;
+    out.set(payload, 11);
+    const prevSize = 11 + payload.length;
+    const dv = new DataView(out.buffer);
+    dv.setUint32(11 + payload.length, prevSize, false);
+    return out;
+  };
+
+  const header = new Uint8Array([0x46, 0x4c, 0x56, 0x01, 0x05, 0, 0, 0, 9, 0, 0, 0, 0]);
+  // Minimal AVCDecoderConfigurationRecord
+  const avcC = new Uint8Array([
+    1, 0x42, 0xc0, 0x1e, 0xff,
+    0xe1, 0, 4, 0x67, 0x42, 0xc0, 0x1e,
+    1, 0, 4, 0x68, 0xce, 0x3c, 0x80
+  ]);
+  const vSeq = makeFlvTag(9, 0, new Uint8Array([0x17, 0x00, 0, 0, 0, ...avcC]));
+  const vNalu = makeFlvTag(9, 33, new Uint8Array([0x17, 0x01, 0, 0, 0, 0, 0, 0, 3, 0x65, 0x88, 0x84]));
+  // AAC 44.1kHz stereo AudioSpecificConfig: 0x12, 0x10
+  const aSeq = makeFlvTag(8, 0, new Uint8Array([0xaf, 0x00, 0x12, 0x10]));
+  const aRaw = makeFlvTag(8, 23, new Uint8Array([0xaf, 0x01, 0x21, 0x10, 0x04]));
+
+  const flv = new Uint8Array(header.length + vSeq.length + vNalu.length + aSeq.length + aRaw.length);
+  let off = 0;
+  for (const part of [header, vSeq, vNalu, aSeq, aRaw]) {
+    flv.set(part, off);
+    off += part.length;
+  }
+
+  assert.equal(detectTransmuxerId(flv), 'flv');
+  const mp4Blob = remuxToMp4(flv);
+  assert.ok(mp4Blob);
+  const mp4Bytes = new Uint8Array(await mp4Blob.arrayBuffer());
+  assert.equal(isIsoBmff(mp4Bytes), true);
+  const tracks = parseIsoBmffTracks(mp4Bytes);
+  assert.equal(tracks.length, 2);
+  assert.ok(tracks.some((t) => t.kind === 'video'));
+  assert.ok(tracks.some((t) => t.kind === 'audio'));
+
+  // MKV / WebM EBML header detection
+  const mkvSig = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00]);
+  assert.equal(detectTransmuxerId(mkvSig), 'mkv-webm');
+  assert.throws(() => remuxToMp4(mkvSig), /MKV\/WebM/);
 });
