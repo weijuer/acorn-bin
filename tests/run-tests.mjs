@@ -673,3 +673,68 @@ test('remuxToMp4 converts synthetic FLV (H.264 + AAC) into playable ISO-BMFF MP4
   assert.equal(detectTransmuxerId(mkvSig), 'mkv-webm');
   assert.throws(() => remuxToMp4(mkvSig), /MKV\/WebM/);
 });
+
+test('remuxToMp4 splits multi-frame PES via AUD and computes median duration', async () => {
+  const makeTsPacket = (pid, pusi, payload) => {
+    const pkt = new Uint8Array(188);
+    pkt.fill(0xff);
+    pkt[0] = 0x47;
+    pkt[1] = (pusi ? 0x40 : 0x00) | ((pid >>> 8) & 0x1f);
+    pkt[2] = pid & 0xff;
+    const maxPayload = 184;
+    if (payload.length >= maxPayload) {
+      pkt[3] = 0x10;
+      pkt.set(payload.subarray(0, maxPayload), 4);
+    } else {
+      const afLen = maxPayload - payload.length - 1;
+      pkt[3] = 0x30;
+      pkt[4] = afLen;
+      if (afLen > 0) pkt[5] = 0x00;
+      pkt.set(payload, 5 + afLen);
+    }
+    return pkt;
+  };
+  const pat = new Uint8Array([
+    0x00, 0x00, 0xb0, 0x0d, 0x00, 0x01, 0xc1, 0x00, 0x00,
+    0x00, 0x01, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00
+  ]);
+  const pmt = new Uint8Array([
+    0x00, 0x02, 0xb0, 0x12, 0x00, 0x01, 0xc1, 0x00, 0x00,
+    0xe1, 0x00, 0xf0, 0x00,
+    0x1b, 0xe1, 0x00, 0xf0, 0x00,
+    0x00, 0x00, 0x00, 0x00
+  ]);
+  const makePtsBytes = (pts) => [
+    0x21 | (((pts / 536870912) & 0x07) << 1),
+    (pts >>> 22) & 0xff,
+    0x01 | (((pts >>> 15) & 0x7f) << 1),
+    (pts >>> 7) & 0xff,
+    0x01 | ((pts & 0x7f) << 1)
+  ];
+  // Single PES containing TWO H.264 frames separated by AUD (0x09)
+  const videoEs = new Uint8Array([
+    0, 0, 0, 1, 0x09, 0xf0,
+    0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1e, 0xd9, 0x00, 0xa0, 0x47, 0xfe, 0x88,
+    0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80,
+    0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x10,
+    0, 0, 0, 1, 0x09, 0xf0,
+    0, 0, 0, 1, 0x41, 0x9a, 0x24, 0x6c, 0x40
+  ]);
+  const videoPes = new Uint8Array([
+    0, 0, 1, 0xe0, 0, 0, 0x80, 0x80, 5,
+    ...makePtsBytes(90000),
+    ...videoEs
+  ]);
+  const tsData = new Uint8Array(188 * 3);
+  tsData.set(makeTsPacket(0x0000, true, pat), 0);
+  tsData.set(makeTsPacket(0x1000, true, pmt), 188);
+  tsData.set(makeTsPacket(0x0100, true, videoPes), 188 * 2);
+
+  const mp4Blob = remuxToMp4(tsData);
+  assert.ok(mp4Blob);
+  const tracks = parseIsoBmffTracks(new Uint8Array(await mp4Blob.arrayBuffer()));
+  assert.equal(tracks.length, 1);
+  assert.equal(tracks[0].samples.length, 2, 'Should split 2 access units via AUD');
+  assert.equal(tracks[0].samples[0].isSync, true);
+  assert.equal(tracks[0].samples[1].isSync, false);
+});

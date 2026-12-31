@@ -16,14 +16,19 @@ const props = defineProps<{
   defaultTranscodeH264?: boolean;
   muxProgress?: { active: boolean; videoId: string; pct: number; text: string };
   t: (key: string, vars?: Record<string, string | number>) => string;
-  onDownload: (item: MediaItem) => Promise<void>;
-  onMuxPairDownload: (videoItem: MediaItem, audioUrl: string, options?: { transcodeToH264?: boolean }) => Promise<void>;
+  onDownload: (item: MediaItem, options?: { customFilename?: string }) => Promise<void>;
+  onMuxPairDownload: (
+    videoItem: MediaItem,
+    audioUrl: string,
+    options?: { transcodeToH264?: boolean; customFilename?: string }
+  ) => Promise<void>;
   onOpenM3u8?: (item: MediaItem) => void;
 }>();
 
 const emit = defineEmits<{ close: [] }>();
 const dialogRef = ref<HTMLDialogElement | null>(null);
 const busyId = ref('');
+const customFilename = ref('');
 const showUnparsedChunks = ref(false);
 const transcodeH264 = ref(Boolean(props.defaultTranscodeH264));
 
@@ -31,6 +36,7 @@ watch(
   () => [props.open, props.defaultTranscodeH264] as const,
   ([isOpen, def]) => {
     if (isOpen) {
+      customFilename.value = '';
       transcodeH264.value = Boolean(def);
       showUnparsedChunks.value = false;
     }
@@ -118,10 +124,14 @@ async function handleAction(v: MediaItem, mux: boolean) {
   }
   busyId.value = v.id;
   try {
+    const customName = customFilename.value.trim() || undefined;
     if (mux && props.pairedAudioUrl) {
-      await props.onMuxPairDownload(v, props.pairedAudioUrl, { transcodeToH264: transcodeH264.value });
+      await props.onMuxPairDownload(v, props.pairedAudioUrl, {
+        transcodeToH264: transcodeH264.value,
+        customFilename: customName
+      });
     } else {
-      await props.onDownload(v);
+      await props.onDownload(v, customName ? { customFilename: customName } : undefined);
       emit('close');
     }
   } finally {
@@ -146,6 +156,18 @@ async function handleAction(v: MediaItem, mux: boolean) {
           <span class="slider"></span>
         </span>
       </label>
+
+      <div class="setting-field" style="flex-shrink: 0">
+        <label for="variantCustomName">{{ t('customFilenameLabel') }}</label>
+        <input
+          id="variantCustomName"
+          v-model="customFilename"
+          type="text"
+          class="input"
+          :disabled="isAnyBusy()"
+          :placeholder="t('customFilenamePh')"
+        />
+      </div>
 
       <div v-if="muxProgress?.active" class="mux-progress-panel">
         <div class="mux-progress-meta">

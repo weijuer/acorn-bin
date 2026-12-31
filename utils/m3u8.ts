@@ -244,7 +244,9 @@ export async function downloadAndMergeM3U8(
   signal?: AbortSignal,
   options?: {
     concurrency?: number;
+    isPaused?: () => boolean;
     waitIfPaused?: () => Promise<void>;
+    getPauseSignal?: () => AbortSignal | undefined;
   }
 ): Promise<Blob> {
   const { segments, initMapUrl, initMapRange } = playlist;
@@ -252,10 +254,32 @@ export async function downloadAndMergeM3U8(
     throw new Error('没有可下载的分片');
   }
 
+  function makeCombinedSignal(): { sig?: AbortSignal; cleanup: () => void } {
+    const pauseSig = options?.getPauseSignal?.();
+    if (!signal && !pauseSig) return { sig: undefined, cleanup: () => {} };
+    if (signal && !pauseSig) return { sig: signal, cleanup: () => {} };
+    if (!signal && pauseSig) return { sig: pauseSig, cleanup: () => {} };
+    const ctrl = new AbortController();
+    const onAbort = () => ctrl.abort();
+    if (signal!.aborted || pauseSig!.aborted) {
+      ctrl.abort();
+      return { sig: ctrl.signal, cleanup: () => {} };
+    }
+    signal!.addEventListener('abort', onAbort, { once: true });
+    pauseSig!.addEventListener('abort', onAbort, { once: true });
+    return {
+      sig: ctrl.signal,
+      cleanup: () => {
+        signal!.removeEventListener('abort', onAbort);
+        pauseSig!.removeEventListener('abort', onAbort);
+      }
+    };
+  }
+
   const keyCache = new Map<string, CryptoKey>();
-  async function getCryptoKey(keyUri: string): Promise<CryptoKey> {
+  async function getCryptoKey(keyUri: string, sig?: AbortSignal): Promise<CryptoKey> {
     if (keyCache.has(keyUri)) return keyCache.get(keyUri)!;
-    const res = await fetchWithRetry(keyUri, { credentials: 'include', signal });
+    const res = await fetchWithRetry(keyUri, { credentials: 'include', signal: sig });
     if (!res.ok) throw new Error(`获取密钥失败: HTTP ${res.status}`);
     const rawKey = await res.arrayBuffer();
     const cryptoKey = await crypto.subtle.importKey('raw', rawKey, { name: 'AES-CBC' }, false, ['decrypt']);
@@ -265,7 +289,6 @@ export async function downloadAndMergeM3U8(
 
   const chunks: Uint8Array<ArrayBuffer>[] = new Array(segments.length);
   let completed = 0;
-  let nextIdx = 0;
   const rawConc = Number(options?.concurrency);
   const concurrency = Number.isFinite(rawConc) ? Math.max(1, Math.min(8, Math.round(rawConc))) : 4;
 
@@ -291,31 +314,49 @@ export async function downloadAndMergeM3U8(
 
   async function downloadSegment(idx: number) {
     const seg = segments[idx];
-    const res = await fetchWithRetry(seg.url, { credentials: 'include', signal });
-    if (!res.ok) throw new Error(`分片 ${idx + 1} 下载失败: HTTP ${res.status}`);
-    let buf = await res.arrayBuffer();
+    const { sig, cleanup } = makeCombinedSignal();
+    try {
+      const res = await fetchWithRetry(seg.url, { credentials: 'include', signal: sig });
+      if (!res.ok) throw new Error(`分片 ${idx + 1} 下载失败: HTTP ${res.status}`);
+      let buf = await res.arrayBuffer();
 
-    if (seg.key && seg.key.method === 'AES-128' && seg.key.uri) {
-      const key = await getCryptoKey(seg.key.uri);
-      const iv = parseHexIv(seg.key.iv, idx);
-      buf = await crypto.subtle.decrypt({ name: 'AES-CBC', iv }, key, buf);
+      if (seg.key && seg.key.method === 'AES-128' && seg.key.uri) {
+        const key = await getCryptoKey(seg.key.uri, sig);
+        const iv = parseHexIv(seg.key.iv, idx);
+        buf = await crypto.subtle.decrypt({ name: 'AES-CBC', iv }, key, buf);
+      }
+
+      chunks[idx] = new Uint8Array(buf);
+      completed++;
+      onProgress?.(completed, segments.length);
+    } finally {
+      cleanup();
     }
-
-    chunks[idx] = new Uint8Array(buf);
-    completed++;
-    onProgress?.(completed, segments.length);
   }
 
+  const queue: number[] = Array.from({ length: segments.length }, (_, i) => i);
   const failedIndices: number[] = [];
+
   async function worker() {
-    while (nextIdx < segments.length) {
+    while (queue.length > 0) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      if (options?.waitIfPaused) await options.waitIfPaused();
+      if (options?.isPaused?.() && options?.waitIfPaused) {
+        await options.waitIfPaused();
+        continue;
+      }
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      const idx = nextIdx++;
+      const idx = queue.shift();
+      if (idx === undefined) break;
       try {
         await downloadSegment(idx);
       } catch (err) {
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (options?.isPaused?.()) {
+          // Immediately aborted due to pause: put segment back at head so Resume fetches it cleanly
+          queue.unshift(idx);
+          if (options.waitIfPaused) await options.waitIfPaused();
+          continue;
+        }
         if ((err as Error).name === 'AbortError') throw err;
         failedIndices.push(idx);
       }
@@ -327,11 +368,25 @@ export async function downloadAndMergeM3U8(
   // Sequential fallback retry for transient failures caused by concurrent bursts
   if (failedIndices.length > 0) {
     failedIndices.sort((a, b) => a - b);
-    for (const idx of failedIndices) {
+    for (let i = 0; i < failedIndices.length; ) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      if (options?.waitIfPaused) await options.waitIfPaused();
+      if (options?.isPaused?.() && options?.waitIfPaused) {
+        await options.waitIfPaused();
+        continue;
+      }
+      const idx = failedIndices[i];
       await new Promise((r) => setTimeout(r, 400));
-      await downloadSegment(idx);
+      try {
+        await downloadSegment(idx);
+        i++;
+      } catch (err) {
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (options?.isPaused?.()) {
+          if (options.waitIfPaused) await options.waitIfPaused();
+          continue;
+        }
+        throw err;
+      }
     }
   }
 

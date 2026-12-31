@@ -288,9 +288,9 @@ function parsePes(raw: Uint8Array): PesPacket | null {
   return { pts, dts, payload: raw.subarray(payloadStart) };
 }
 
-function findSyncOffset(bytes: Uint8Array): number {
-  const maxScan = Math.min(bytes.length - TS_PACKET_SIZE * 2, TS_PACKET_SIZE * 5);
-  for (let i = 0; i <= maxScan; i++) {
+function findSyncOffset(bytes: Uint8Array, from = 0): number {
+  const maxScan = Math.min(bytes.length - TS_PACKET_SIZE * 2, from + TS_PACKET_SIZE * 10);
+  for (let i = from; i <= maxScan; i++) {
     if (
       bytes[i] === 0x47 &&
       bytes[i + TS_PACKET_SIZE] === 0x47 &&
@@ -299,12 +299,18 @@ function findSyncOffset(bytes: Uint8Array): number {
       return i;
     }
   }
-  return bytes[0] === 0x47 ? 0 : -1;
+  return from < bytes.length && bytes[from] === 0x47 ? from : -1;
+}
+
+function computeMedianDuration(deltas: number[], fallback = 3000): number {
+  const valid = deltas.filter((d) => d > 0 && d < VIDEO_TIMESCALE * 0.5).sort((a, b) => a - b);
+  if (valid.length === 0) return fallback;
+  return valid[Math.floor(valid.length / 2)];
 }
 
 export function transmuxTsToMp4(bytes: Uint8Array, onStatus?: (status: string) => void): Blob {
   onStatus?.('正在解析 TS 流结构...');
-  const startOffset = findSyncOffset(bytes);
+  const startOffset = findSyncOffset(bytes, 0);
   if (startOffset < 0) {
     throw new Error('不是有效的 MPEG-TS 数据');
   }
@@ -326,20 +332,28 @@ export function transmuxTsToMp4(bytes: Uint8Array, onStatus?: (status: string) =
     else if (pid === audioPid) audioPes.push(pes);
   };
 
-  for (let off = startOffset; off + TS_PACKET_SIZE <= bytes.length; off += TS_PACKET_SIZE) {
-    if (bytes[off] !== 0x47) continue;
+  let off = startOffset;
+  while (off + TS_PACKET_SIZE <= bytes.length) {
+    if (bytes[off] !== 0x47) {
+      const resynced = findSyncOffset(bytes, off + 1);
+      if (resynced < 0) break;
+      off = resynced;
+      continue;
+    }
     const pusi = (bytes[off + 1] & 0x40) !== 0;
     const pid = ((bytes[off + 1] & 0x1f) << 8) | bytes[off + 2];
     const afc = (bytes[off + 3] >>> 4) & 0x03;
+    const pktEnd = off + TS_PACKET_SIZE;
+    off = pktEnd;
     if (afc === 0 || afc === 2) continue;
 
-    let pOff = off + 4;
+    let pOff = pktEnd - TS_PACKET_SIZE + 4;
     if (afc === 3) {
       const afLen = bytes[pOff];
       pOff += 1 + afLen;
     }
-    if (pOff >= off + TS_PACKET_SIZE) continue;
-    const payload = bytes.subarray(pOff, off + TS_PACKET_SIZE);
+    if (pOff >= pktEnd) continue;
+    const payload = bytes.subarray(pOff, pktEnd);
 
     if (pid === 0) {
       const ptr = pusi ? payload[0] + 1 : 0;
@@ -401,11 +415,37 @@ export function transmuxTsToMp4(bytes: Uint8Array, onStatus?: (status: string) =
   const videoSamples: Mp4Sample[] = [];
   const rawVideoDts: number[] = [];
   const rawVideoPts: number[] = [];
+  const isSyntheticSplit: boolean[] = [];
 
   for (const pes of videoPes) {
     const nals = splitAnnexB(pes.payload);
-    const frameParts: Uint8Array[] = [];
-    let isSync = false;
+    let currentFrameParts: Uint8Array[] = [];
+    let currentIsSync = false;
+    let currentHasVcl = false;
+    let framesInPes = 0;
+
+    const pushFrame = () => {
+      if (!currentHasVcl || currentFrameParts.length === 0) {
+        currentFrameParts = [];
+        currentIsSync = false;
+        currentHasVcl = false;
+        return;
+      }
+      videoSamples.push({
+        data: concatBytes(currentFrameParts),
+        duration: 3000,
+        ctsOffset: 0,
+        isSync: currentIsSync
+      });
+      rawVideoDts.push(pes.dts);
+      rawVideoPts.push(pes.pts);
+      isSyntheticSplit.push(framesInPes > 0);
+      framesInPes++;
+      currentFrameParts = [];
+      currentIsSync = false;
+      currentHasVcl = false;
+    };
+
     for (const nal of nals) {
       if (nal.length === 0) continue;
       const nalType = nal[0] & 0x1f;
@@ -414,43 +454,43 @@ export function transmuxTsToMp4(bytes: Uint8Array, onStatus?: (status: string) =
       } else if (nalType === 8) {
         if (!pps) pps = new Uint8Array(nal);
       } else if (nalType === 9) {
-        // skip AUD
+        // AUD marks the start of a new access unit (frame)
+        pushFrame();
       } else {
-        if (nalType === 5) isSync = true;
-        frameParts.push(new Uint8Array(u32(nal.length)));
-        frameParts.push(nal);
+        if (nalType === 5) currentIsSync = true;
+        if (nalType >= 1 && nalType <= 5) currentHasVcl = true;
+        currentFrameParts.push(new Uint8Array(u32(nal.length)));
+        currentFrameParts.push(nal);
       }
     }
-    if (frameParts.length > 0) {
-      videoSamples.push({
-        data: concatBytes(frameParts),
-        duration: 3000, // default 30fps, refined below from DTS
-        ctsOffset: 0,
-        isSync
-      });
-      rawVideoDts.push(pes.dts);
-      rawVideoPts.push(pes.pts);
-    }
+    pushFrame();
   }
 
   if (!sps || !pps || videoSamples.length === 0) {
     throw new Error('未解析到 SPS/PPS 参数，无法生成 MP4');
   }
 
-  // Compute sample durations & CTS offsets from DTS/PTS
-  for (let i = 0; i < videoSamples.length; i++) {
-    if (i + 1 < videoSamples.length) {
-      const delta = rawVideoDts[i + 1] - rawVideoDts[i];
-      if (delta > 0 && delta < VIDEO_TIMESCALE * 2) {
-        videoSamples[i].duration = delta;
-      } else if (i > 0) {
-        videoSamples[i].duration = videoSamples[i - 1].duration;
-      }
-    } else if (i > 0) {
-      videoSamples[i].duration = videoSamples[i - 1].duration;
+  // Compute robust median frame duration from real DTS deltas (handles 24/25/30/50/60fps & drops outliers)
+  const rawDeltas: number[] = [];
+  for (let i = 0; i + 1 < videoSamples.length; i++) {
+    if (!isSyntheticSplit[i + 1]) {
+      rawDeltas.push(rawVideoDts[i + 1] - rawVideoDts[i]);
     }
-    const cts = rawVideoPts[i] - rawVideoDts[i];
-    videoSamples[i].ctsOffset = cts >= 0 && cts < VIDEO_TIMESCALE ? cts : 0;
+  }
+  const medianDur = computeMedianDuration(rawDeltas, 3000);
+
+  // Compute sample durations & signed CTS offsets (ctts v1 supports negative offsets for B-frames)
+  for (let i = 0; i < videoSamples.length; i++) {
+    if (i + 1 < videoSamples.length && !isSyntheticSplit[i + 1]) {
+      const delta = rawVideoDts[i + 1] - rawVideoDts[i];
+      videoSamples[i].duration = delta > 0 && delta < VIDEO_TIMESCALE * 0.5 ? delta : medianDur;
+    } else {
+      videoSamples[i].duration = medianDur;
+    }
+    if (!isSyntheticSplit[i]) {
+      const cts = rawVideoPts[i] - rawVideoDts[i];
+      videoSamples[i].ctsOffset = Math.abs(cts) < VIDEO_TIMESCALE ? cts : 0;
+    }
   }
 
   const dims = parseSpsDimensions(sps);

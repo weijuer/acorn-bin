@@ -24,6 +24,7 @@ import {
 } from '../../utils/sound';
 import { vttToSrt } from '../../utils/subtitle';
 import type { AppTheme, MediaGroup, MediaItem, MediaSettings } from '../../utils/types';
+import DownloadsModal from './components/DownloadsModal.vue';
 import HistoryModal from './components/HistoryModal.vue';
 import ImageExportModal from './components/ImageExportModal.vue';
 import M3u8Modal from './components/M3u8Modal.vue';
@@ -32,6 +33,7 @@ import MuxModal from './components/MuxModal.vue';
 import QrModal from './components/QrModal.vue';
 import SettingsModal from './components/SettingsModal.vue';
 import VariantModal from './components/VariantModal.vue';
+import { useDownloadQueue } from './composables/useDownloadQueue';
 import { type CategoryFilter, useMediaGrouping } from './composables/useMediaGrouping';
 
 const activeTabId = ref<number | null>(null);
@@ -162,7 +164,25 @@ const qrTargetUrl = ref('');
 const qrTargetTitle = ref('');
 const historyModalOpen = ref(false);
 const historyItems = ref<MediaItem[]>([]);
+const downloadsModalOpen = ref(false);
 const imageExportModalOpen = ref(false);
+
+const {
+  activeTasks,
+  completedTasks,
+  activeCount,
+  loadCompletedTasks,
+  addActiveTask,
+  updateActiveTask,
+  removeActiveTask,
+  cancelActiveTask,
+  togglePauseTask,
+  markTaskCompleted,
+  recordCompletedDirect,
+  renameCompletedTask,
+  removeCompletedTask,
+  clearCompletedTasks
+} = useDownloadQueue();
 const variantModalOpen = ref(false);
 const variantTargetGroup = ref<MediaGroup | null>(null);
 const posterZoomUrl = ref('');
@@ -840,7 +860,7 @@ async function readArrayBufferWithProgress(
 async function handleMuxPairDownload(
   videoItem: MediaItem,
   audioUrl: string,
-  options?: { transcodeToH264?: boolean }
+  options?: { transcodeToH264?: boolean; customFilename?: string }
 ) {
   if (muxProgressResetTimer) {
     clearTimeout(muxProgressResetTimer);
@@ -925,7 +945,12 @@ async function handleMuxPairDownload(
       { transcodeToH264: wantH264 }
     );
 
-    const saved = saveBlobToDisk(muxed, resolveDownloadFilename(videoItem, 'mp4'), 'mp4');
+    const customBase = (options?.customFilename || '').trim().replace(/\.[^.]+$/, '');
+    const outName = customBase
+      ? sanitizeFilename(`${customBase}.mp4`, 'mp4')
+      : resolveDownloadFilename(videoItem, 'mp4');
+    const saved = saveBlobToDisk(muxed, outName, 'mp4');
+  recordCompletedDirect({ filename: saved, ext: 'mp4', kind: 'mux', size: muxed.size, url: videoItem.url });
     muxProgress.pct = 100;
     const codec = extractCodecHint(videoItem);
     const doneMsg =
@@ -953,8 +978,12 @@ async function handleMuxPairDownload(
   }
 }
 
-async function handleDownloadSingle(item: MediaItem) {
-  const targetFilename = resolveDownloadFilename(item, item.ext);
+async function handleDownloadSingle(item: MediaItem, options?: { customFilename?: string }) {
+  const customBase = (options?.customFilename || '').trim().replace(/\.[^.]+$/, '');
+  const ext = item.ext || 'mp4';
+  const targetFilename = customBase
+    ? sanitizeFilename(`${customBase}.${ext}`, ext)
+    : resolveDownloadFilename(item, ext);
   const res = await chrome.runtime.sendMessage({
     type: 'DOWNLOAD_MEDIA',
     url: item.url,
@@ -963,6 +992,7 @@ async function handleDownloadSingle(item: MediaItem) {
     referer: item.referer || ''
   });
   if (res?.ok) {
+    recordCompletedDirect({ filename: res.filename || targetFilename, ext, kind: 'direct', size: item.size || 0, url: item.url });
     showToast(t('downloadStartToast', { name: res.filename || targetFilename }));
     return;
   }
@@ -1151,7 +1181,7 @@ const onGlobalKeydown = (e: KeyboardEvent) => {
 };
 
 onMounted(async () => {
-  await Promise.all([loadSettings(), loadPinnedKeys()]);
+  await Promise.all([loadSettings(), loadPinnedKeys(), loadCompletedTasks()]);
   await refreshActiveTab();
   await fetchMedia(false);
   chrome.runtime.onMessage.addListener(onRuntimeMessage);
@@ -1207,6 +1237,27 @@ onUnmounted(() => {
             <polyline points="2 17 12 22 22 17" />
           </svg>
           <span>{{ t('muxBtn') }}</span>
+        </button>
+
+        <button
+          type="button"
+          class="btn btn-icon"
+          style="position: relative"
+          :title="t('downloadsTooltip')"
+          @click="() => { playTapSound(); downloadsModalOpen = true; }"
+        >
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+          <span
+            v-if="activeCount > 0"
+            class="dl-badge"
+            style="position: absolute; top: -4px; right: -4px"
+          >
+            {{ activeCount }}
+          </span>
         </button>
 
         <button
@@ -1324,7 +1375,7 @@ onUnmounted(() => {
           type="button"
           class="btn btn-xs"
           :disabled="selectedList.length === 0"
-          @click="selectedList.filter((i) => !i.isBlob && i.ext !== 'm3u8').forEach(handleDownloadSingle)"
+          @click="selectedList.filter((i) => !i.isBlob && i.ext !== 'm3u8').forEach((item) => handleDownloadSingle(item))"
         >
           {{ t('batchDownload') }}
         </button>
@@ -1418,6 +1469,10 @@ onUnmounted(() => {
       :resolve-download-filename="resolveDownloadFilename"
       :save-blob-to-disk="saveBlobToDisk"
       :copy-text="copyText"
+      :on-queue-add="addActiveTask"
+      :on-queue-update="updateActiveTask"
+      :on-queue-complete="markTaskCompleted"
+      :on-queue-remove="removeActiveTask"
       @close="m3u8ModalOpen = false"
       @success="notifySuccess"
       @error="(m) => { playErrorSound(); showToast(m); }"
@@ -1485,6 +1540,19 @@ onUnmounted(() => {
       @close="imageExportModalOpen = false"
       @success="notifySuccess"
       @error="(m) => { playErrorSound(); showToast(m); }"
+    />
+
+    <DownloadsModal
+      :open="downloadsModalOpen"
+      :active-tasks="activeTasks"
+      :completed-tasks="completedTasks"
+      :t="t"
+      :on-toggle-pause="togglePauseTask"
+      :on-cancel-active="cancelActiveTask"
+      :on-rename-completed="renameCompletedTask"
+      :on-remove-completed="removeCompletedTask"
+      :on-clear-completed="clearCompletedTasks"
+      @close="downloadsModalOpen = false"
     />
 
     <div

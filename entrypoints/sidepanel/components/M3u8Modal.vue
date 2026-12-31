@@ -24,6 +24,25 @@ const props = defineProps<{
   resolveDownloadFilename: (item: MediaItem, ext?: string) => string;
   saveBlobToDisk: (blob: Blob, rawName: string, ext?: string) => string;
   copyText: (text: string, msg: string) => Promise<void>;
+  onQueueAdd?: (task: {
+    id: string;
+    filename: string;
+    ext: string;
+    kind: 'm3u8';
+    status: 'downloading' | 'paused' | 'muxing';
+    pct: number;
+    done: number;
+    total: number;
+    statusText: string;
+    createdAt: number;
+    canPause: boolean;
+    onPause?: () => void;
+    onResume?: () => void;
+    onCancel?: () => void;
+  }) => void;
+  onQueueUpdate?: (id: string, patch: Record<string, unknown>) => void;
+  onQueueComplete?: (id: string, payload: { filename: string; ext: string; kind: 'm3u8'; size: number }) => void;
+  onQueueRemove?: (id: string) => void;
 }>();
 
 const emit = defineEmits<{
@@ -42,19 +61,34 @@ const manualAudioUrl = ref('');
 const estSizeText = ref('');
 const trimStart = ref('');
 const trimEnd = ref('');
+const customFilename = ref('');
 const busy = ref(false);
 const paused = ref(false);
 const concurrency = ref(4);
 const progressPct = ref(0);
 const progressText = ref('');
 let abortCtrl: AbortController | null = null;
+let pauseAbortCtrl: AbortController | null = null;
 let pauseResolvers: Array<() => void> = [];
+let activeTaskId = '';
 
 function resumeAllPaused() {
   paused.value = false;
+  pauseAbortCtrl = new AbortController();
   const list = pauseResolvers;
   pauseResolvers = [];
   for (const r of list) r();
+  if (activeTaskId) props.onQueueUpdate?.(activeTaskId, { status: 'downloading' });
+}
+
+function pauseNow() {
+  if (!busy.value || paused.value) return;
+  paused.value = true;
+  pauseAbortCtrl?.abort();
+  progressText.value = props.t('m3u8PausedHint');
+  if (activeTaskId) {
+    props.onQueueUpdate?.(activeTaskId, { status: 'paused', statusText: progressText.value });
+  }
 }
 
 function waitIfPaused(): Promise<void> {
@@ -69,12 +103,13 @@ function togglePause() {
   if (paused.value) {
     resumeAllPaused();
   } else {
-    paused.value = true;
-    progressText.value = props.t('m3u8PausedHint');
+    pauseNow();
   }
 }
 
 function handleCancelDownload() {
+  const id = activeTaskId;
+  activeTaskId = '';
   resumeAllPaused();
   if (abortCtrl) {
     abortCtrl.abort();
@@ -82,11 +117,12 @@ function handleCancelDownload() {
   }
   busy.value = false;
   progressText.value = props.t('m3u8Cancelled');
+  if (id) props.onQueueRemove?.(id);
 }
 
 function handleClose() {
-  resumeAllPaused();
-  if (abortCtrl) {
+  // If a download is actively running, keep it alive in the background download queue!
+  if (!busy.value && abortCtrl) {
     abortCtrl.abort();
     abortCtrl = null;
   }
@@ -195,6 +231,7 @@ watch(
   () => [props.open, props.item] as const,
   ([isOpen, item]) => {
     if (isOpen && item) {
+      customFilename.value = '';
       loadPlaylist(item.url);
     }
   }
@@ -209,11 +246,34 @@ async function handleMergeDownload() {
   }
 
   busy.value = true;
+  paused.value = false;
+  pauseAbortCtrl = new AbortController();
   progressPct.value = 0;
 
   try {
     const chosenAudioUrl = attachedAudioUri.value || manualAudioUrl.value;
-    const resolvedBase = props.resolveDownloadFilename(props.item, 'mp4').replace(/\.[^.]+$/, '');
+    const customBase = customFilename.value.trim().replace(/\.[^.]+$/, '');
+    const resolvedBase = customBase || props.resolveDownloadFilename(props.item, 'mp4').replace(/\.[^.]+$/, '');
+    const targetExt = parsed.value.initMapUrl || chosenAudioUrl || props.autoRemuxToMp4 !== false ? 'mp4' : 'ts';
+
+    activeTaskId = `m3u8-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const taskId = activeTaskId;
+    props.onQueueAdd?.({
+      id: taskId,
+      filename: `${resolvedBase}.${targetExt}`,
+      ext: targetExt,
+      kind: 'm3u8',
+      status: 'downloading',
+      pct: 0,
+      done: 0,
+      total: segs.length,
+      statusText: '',
+      createdAt: Date.now(),
+      canPause: true,
+      onPause: pauseNow,
+      onResume: resumeAllPaused,
+      onCancel: handleCancelDownload
+    });
 
     let vDone = 0;
     const vTotal = segs.length;
@@ -239,6 +299,14 @@ async function handleMergeDownload() {
           pct: progressPct.value
         });
       }
+      if (activeTaskId) {
+        props.onQueueUpdate?.(activeTaskId, {
+          pct: progressPct.value,
+          done,
+          total,
+          statusText: progressText.value
+        });
+      }
     };
 
     const videoPromise = downloadAndMergeM3U8(
@@ -248,7 +316,12 @@ async function handleMergeDownload() {
         updateCombinedProgress();
       },
       abortCtrl?.signal,
-      { concurrency: concurrency.value, waitIfPaused }
+      {
+        concurrency: concurrency.value,
+        isPaused: () => paused.value,
+        getPauseSignal: () => pauseAbortCtrl?.signal,
+        waitIfPaused
+      }
     );
 
     const audioPromise: Promise<Blob | null> = chosenAudioUrl
@@ -270,7 +343,12 @@ async function handleMergeDownload() {
                   updateCombinedProgress();
                 },
                 abortCtrl?.signal,
-                { concurrency: concurrency.value, waitIfPaused }
+                {
+                  concurrency: concurrency.value,
+                  isPaused: () => paused.value,
+                  getPauseSignal: () => pauseAbortCtrl?.signal,
+                  waitIfPaused
+                }
               );
             }
             aDone = aTotal;
@@ -297,6 +375,11 @@ async function handleMergeDownload() {
           progressText.value = st;
         });
         const saved = props.saveBlobToDisk(muxedBlob, `${resolvedBase}.mp4`, 'mp4');
+        if (activeTaskId) {
+          props.onQueueComplete?.(activeTaskId, { filename: saved, ext: 'mp4', kind: 'm3u8', size: muxedBlob.size });
+          activeTaskId = '';
+        }
+        busy.value = false;
         handleClose();
         emit('success', props.t('m3u8MuxDoneToast', { name: saved }));
         return;
@@ -313,6 +396,11 @@ async function handleMergeDownload() {
         });
         if (mp4Blob) {
           const saved = props.saveBlobToDisk(mp4Blob, `${resolvedBase}.mp4`, 'mp4');
+          if (activeTaskId) {
+            props.onQueueComplete?.(activeTaskId, { filename: saved, ext: 'mp4', kind: 'm3u8', size: mp4Blob.size });
+            activeTaskId = '';
+          }
+          busy.value = false;
           handleClose();
           emit('success', props.t('m3u8MergeDoneToast', { name: saved }));
           return;
@@ -324,9 +412,18 @@ async function handleMergeDownload() {
 
     const outExt = parsed.value.initMapUrl ? 'mp4' : 'ts';
     const saved = props.saveBlobToDisk(videoBlob, `${resolvedBase}.${outExt}`, outExt);
+    if (activeTaskId) {
+      props.onQueueComplete?.(activeTaskId, { filename: saved, ext: outExt, kind: 'm3u8', size: videoBlob.size });
+      activeTaskId = '';
+    }
+    busy.value = false;
     handleClose();
     emit('success', props.t('m3u8MergeDoneToast', { name: saved }));
   } catch (err) {
+    if (activeTaskId) {
+      props.onQueueRemove?.(activeTaskId);
+      activeTaskId = '';
+    }
     if ((err as Error).name !== 'AbortError') {
       progressText.value = props.t('m3u8MergeFail', {
         msg: err instanceof Error ? err.message : props.t('unknownError')
@@ -370,7 +467,9 @@ async function handleAudioOnly() {
       audioBlob = await aResp.blob();
     }
     if (audioBlob) {
-      const saved = props.saveBlobToDisk(audioBlob, props.resolveDownloadFilename(props.item, 'm4a'), 'm4a');
+      const customBase = customFilename.value.trim().replace(/\.[^.]+$/, '');
+      const audioName = customBase ? `${customBase}.m4a` : props.resolveDownloadFilename(props.item, 'm4a');
+      const saved = props.saveBlobToDisk(audioBlob, audioName, 'm4a');
       handleClose();
       emit('success', props.t('m3u8AudioSavedToast', { name: saved }));
     }
@@ -448,6 +547,18 @@ async function handleAudioOnly() {
               [{{ (ac.ext || ac.category).toUpperCase() }}] {{ ac.filename }}
             </option>
           </select>
+        </div>
+
+        <div class="setting-field">
+          <label for="m3u8CustomName">{{ t('customFilenameLabel') }}</label>
+          <input
+            id="m3u8CustomName"
+            v-model="customFilename"
+            type="text"
+            class="input"
+            :disabled="busy"
+            :placeholder="item ? resolveDownloadFilename(item, 'mp4').replace(/\.[^.]+$/, '') : t('customFilenamePh')"
+          />
         </div>
 
         <div class="setting-field">
